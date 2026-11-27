@@ -36,8 +36,9 @@ try:
     from affine import Affine
     from pystac_client import Client
     from rasterio.enums import Resampling
+    from rasterio.errors import WindowError
     from rasterio.warp import reproject, transform_bounds
-    from rasterio.windows import from_bounds
+    from rasterio.windows import Window, from_bounds, intersection
 
     DISPONIBLE = True
 except ImportError as _exc:  # pragma: no cover - depende del venv de los scripts
@@ -147,12 +148,33 @@ def _guardar_cache(clave, salida, usados) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _dentro(src, bbox):
+    """Ventana de `bbox` recortada a los limites del raster, o ``None`` si no toca.
+
+    Una caja grande cruza varias tiles: para la tile que cubre solo una parte,
+    la ventana de `bbox` arranca con offset negativo. Leer esa ventana sin
+    recortarla desplaza (o estira) el contenido, porque `read` devuelve solo el
+    intersecto y `window_transform` describe la ventana completa. Recortando
+    primero, el transform y los pixeles describen la misma cosa.
+    """
+    try:
+        dentro = intersection(_ventana(src, bbox), Window(0, 0, src.width, src.height))
+    except WindowError:
+        return None
+    if dentro.width < 1 or dentro.height < 1:
+        return None
+    return dentro.round_offsets().round_lengths()
+
+
 def _leer_bandas(item, bbox, bandas, px):
     """Lee las bandas pedidas sobre `bbox`. Devuelve (dict, transform, crs, nubes).
 
     Firma sobre una **copia**: `pc.sign` muta el item y re-firmar uno ya firmado
     arrastra el token viejo. Con la copia cada reintento sale con un token nuevo,
     que es lo que arregla los 403 intermitentes de Planetary Computer.
+
+    Devuelve ``None`` cuando la tile no toca la caja: el compuesto la saltea y
+    la cubre otra tile de la misma pasada.
     """
     item = pc.sign(deepcopy(item))
     faltan = [banda for banda in bandas if banda not in item.assets]
@@ -177,7 +199,9 @@ def _leer_bandas(item, bbox, bandas, px):
     ):
         for banda in bandas:
             with rasterio.open(item.assets[banda].href) as src:
-                ventana = _ventana(src, bbox)
+                ventana = _dentro(src, bbox)
+                if ventana is None:
+                    return None
                 if transform_origen is None:
                     # La resolucion de trabajo sale de la primera banda: las demas se
                     # leen con la misma forma, aunque tengan otro tamano de pixel.
@@ -296,6 +320,9 @@ def _componer(
                     f"aviso: {item.id} fallo al leer/reproyectar "
                     f"({type(exc).__name__}: {exc}); se omite"
                 )
+        if leido is None:
+            continue
+
         if leido is None:
             continue
 

@@ -1,0 +1,137 @@
+"""La capa optica cae donde corresponde sobre la grilla del radar.
+
+Una caja grande cruza varias tiles de Sentinel-2. En la tile que cubre solo una
+parte, la ventana de la caja arranca con offset negativo: leerla sin recortar
+corre (y estira) el contenido, y esa era la causa de que el color real
+"perdiera las coordenadas" contra el NISAR. Estas pruebas fijan los tres
+contratos del arreglo: ventana recortada, color del mismo tamano que su panel y
+composicion con todas las tiles de la misma orbita.
+
+    .venv\\Scripts\\python.exe -m unittest app.tests.test_nisar_grilla_optica -q
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[2]
+for candidato in (RAIZ, RAIZ / "comun", RAIZ / "prototipos"):
+    if str(candidato) not in sys.path:
+        sys.path.insert(0, str(candidato))
+
+try:
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform_bounds
+
+    HAY_RASTERIO = True
+except ImportError:  # pragma: no cover - depende del venv de los scripts
+    HAY_RASTERIO = False
+
+import nisar  # noqa: E402
+import nisar_cambio  # noqa: E402
+
+if HAY_RASTERIO:
+    import sentinel2
+
+
+@unittest.skipUnless(HAY_RASTERIO, "faltan rasterio/pystac-client")
+class VentanaRecortada(unittest.TestCase):
+    """`_dentro` recorta la ventana a la tile: transform y pixeles describen lo mismo."""
+
+    def _abrir(self, lado=100, mpp=20.0, oeste=700000.0, norte=7700000.0):
+        memoria = MemoryFile()
+        dataset = memoria.open(
+            driver="GTiff",
+            width=lado,
+            height=lado,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:32720",
+            transform=from_origin(oeste, norte, mpp, mpp),
+        )
+        return memoria, dataset
+
+    def test_el_lado_que_cae_fuera_se_recorta_a_cero(self):
+        memoria, dataset = self._abrir()
+        try:
+            b = dataset.bounds
+            bbox = transform_bounds(
+                "EPSG:32720",
+                "EPSG:4326",
+                b.left - 30000,
+                b.bottom - 30000,
+                b.right + 30000,
+                b.top + 30000,
+            )
+            completa = sentinel2._ventana(dataset, bbox)
+            recortada = sentinel2._dentro(dataset, bbox)
+            ancho_tile = dataset.width
+        finally:
+            dataset.close()
+            memoria.close()
+
+        # Sin recortar la ventana arranca fuera del raster: leerla es lo que
+        # corria la capa.
+        self.assertLess(completa.col_off, 0)
+        self.assertIsNotNone(recortada)
+        self.assertEqual(recortada.col_off, 0)
+        self.assertEqual(recortada.row_off, 0)
+        self.assertLessEqual(recortada.width, ancho_tile)
+
+    def test_la_tile_que_no_toca_la_caja_devuelve_none(self):
+        memoria, dataset = self._abrir()
+        try:
+            b = dataset.bounds
+            bbox = transform_bounds(
+                "EPSG:32720",
+                "EPSG:4326",
+                b.right + 100000,
+                b.bottom,
+                b.right + 160000,
+                b.top,
+            )
+            self.assertIsNone(sentinel2._dentro(dataset, bbox))
+        finally:
+            dataset.close()
+            memoria.close()
+
+
+class PanelYColorAlMismoTamano(unittest.TestCase):
+    """El color real es la capa hermana del panel: mismo tamano, sin reescalar."""
+
+    def test_el_color_usa_el_ancho_del_panel_del_barrido(self):
+        for forma in ((1209, 1293), (2415, 2585), (400, 400)):
+            alto, ancho = forma
+            separacion = max(6, ancho // 150)
+            px_compuesto = min(4096, 2 * ancho + separacion)
+            panel = nisar.dimensiones(ancho, alto, max(1, px_compuesto // 2))
+            color = nisar.dimensiones(ancho, alto, nisar_cambio._px_panel(forma))
+            self.assertEqual(panel, color, f"forma {forma}")
+
+
+class PasadaCompleta(unittest.TestCase):
+    """El color se compone con todas las tiles de la misma orbita."""
+
+    def _item(self, hora):
+        item = type("_Item", (), {})()
+        item.id = f"T{hora:%H%M}"
+        item.datetime = hora
+        return item
+
+    def test_junta_tiles_de_la_misma_orbita(self):
+        base = datetime(2026, 11, 9, 14, 7, 51)
+        self.assertTrue(nisar_cambio._misma_pasada(self._item(base), self._item(base)))
+        otro_dia = self._item(datetime(2026, 11, 14, 14, 7, 51))
+        self.assertFalse(nisar_cambio._misma_pasada(self._item(base), otro_dia))
+
+    def test_sin_fecha_compara_identidad(self):
+        sin_fecha = type("_Item", (), {"datetime": None})()
+        self.assertTrue(nisar_cambio._misma_pasada(sin_fecha, sin_fecha))
+        self.assertFalse(nisar_cambio._misma_pasada(sin_fecha, type("_Item", (), {"datetime": None})()))
+
+
+if __name__ == "__main__":
+    unittest.main()

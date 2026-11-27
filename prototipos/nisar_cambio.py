@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -134,6 +134,33 @@ def _guardar_panel(
     ruta.parent.mkdir(parents=True, exist_ok=True)
     imagen.save(ruta, "PNG", optimize=True)
     return ruta
+
+
+def _misma_pasada(a, b) -> bool:
+    """Misma orbita: mismo dia y hora, distinta tile.
+
+    La caja del visor es grande y cruza 2-3 tiles de la pasada. El color real
+    tiene que componerlas juntas: con una sola, media imagen queda vacia y la
+    costura del borde de tile aparece en el medio, como si el optico estuviera
+    en otra zona.
+    """
+    hora_a = getattr(a, "datetime", None)
+    hora_b = getattr(b, "datetime", None)
+    if hora_a is None or hora_b is None:
+        return a is b
+    return abs(hora_a - hora_b) <= timedelta(hours=1)
+
+
+def _px_panel(forma) -> int:
+    """Ancho en px de cada panel del compuesto ``comparar``.
+
+    El color real es la capa hermana del panel del barrido: se guarda con este
+    mismo valor para que las dos salgan al mismo tamano y el visor no las
+    reescale distinto.
+    """
+    ancho = int(forma[1])
+    separacion = max(6, ancho // 150)
+    return max(1, min(4096, 2 * ancho + separacion) // 2)
 
 
 def _ha_texto(hectareas: float) -> str:
@@ -370,7 +397,8 @@ def _guardar_mascara(
         "type": "FeatureCollection",
         "producto": "cambio",
         "clase": "perdida",
-        "epsg_origen": int(epsg),
+        "epsg_origen": 4326,
+        "epsg_raster": int(epsg),
         "mpp": [round(mpp_x, 3), round(mpp_y, 3)],
         "features": [
             {
@@ -672,9 +700,12 @@ def main() -> int:
     )
     ap.add_argument(
         "--optico",
-        choices=("sentinel2", "hls", "auto"),
+        choices=("sentinel2", "hls", "landsat", "auto"),
         default="sentinel2",
-        help="proveedor óptico para NDVI: Sentinel-2, HLS L30/S30 o auto",
+        help=(
+            "proveedor optico para NDVI y color real: Sentinel-2 (10 m), "
+            "hls (L30/S30), landsat (HLS L30) o auto"
+        ),
     )
     ap.add_argument(
         "--indices",
@@ -1047,6 +1078,10 @@ def main() -> int:
                 return [("sentinel2", sentinel2, None)]
             if args.optico == "hls":
                 return [("hls_l30", hls, "l30"), ("hls_s30", hls, "s30")]
+            if args.optico == "landsat":
+                # HLS L30 es Landsat 8/9 OLI armonizado a 30 m: es el camino
+                # Landsat del visor, sin depender de que S30 este mas cerca.
+                return [("hls_l30", hls, "l30")]
             return [
                 ("hls_l30", hls, "l30"),
                 ("hls_s30", hls, "s30"),
@@ -1351,7 +1386,8 @@ def main() -> int:
                         motivos.append(f"{nombre}: sin escena cerca de {fecha_texto[:10]}")
                         continue
                     cercano = optico.ordenar_por_cercania(items, fecha)[0]
-                    candidatos.append((nombre, modulo, sensor, cercano, kwargs))
+                    pasada = [i for i in items if _misma_pasada(i, cercano)]
+                    candidatos.append((nombre, modulo, sensor, cercano, kwargs, pasada))
                 if not candidatos:
                     return None, {"fuente": None, "item": None, "nubes": None,
                                   "motivo": "; ".join(motivos) or "sin proveedor optico"}
@@ -1364,10 +1400,10 @@ def main() -> int:
                     )
                 )
                 motivos = motivos[-2:]
-                for nombre, modulo, sensor, item, kwargs in candidatos[:3]:
+                for nombre, modulo, sensor, item, kwargs, pasada in candidatos[:3]:
                     try:
                         capas, _ = modulo.componer_color_reflectancia(
-                            [item],
+                            pasada,
                             (oeste, sur, este, norte),
                             db_antes.shape,
                             transform,
@@ -1387,6 +1423,9 @@ def main() -> int:
                             "nubes": round(
                                 float(item.properties.get("eo:cloud_cover", 100.0)), 2
                             ),
+                            # Que parte de la caja dejo con dato la pasada elegida:
+                            # el borde de swath deja un triangulo sin escena.
+                            "cobertura": round(float(np.isfinite(capas["R"]).mean()), 3),
                             "motivo": "",
                         }
                     motivos.append(f"{nombre}: compuesto de color vacio")
@@ -1415,6 +1454,12 @@ def main() -> int:
                 lo, hi = escala
                 color_meta["escala"] = {"lo": round(lo, 5), "hi": round(hi, 5)}
                 base_color = Path(args.color_out)
+                # El color real es la capa hermana del panel del barrido: mismo
+                # tamano exacto. Con `px` del pedido contra `px // 2` del panel,
+                # una de las dos se reescala distinto y el antes/despues se corre.
+                px_color = (
+                    _px_panel(db_antes.shape) if args.modo == "comparar" else px
+                )
                 for etiqueta, lado in lados.items():
                     if not lado["capas"]:
                         print(
@@ -1434,7 +1479,7 @@ def main() -> int:
                         archivo,
                         lineas_color,
                         mpp,
-                        px,
+                        px_color,
                         epsg=rec_antes.epsg,
                         x0=rec_antes.x0,
                         x1=rec_antes.x1,

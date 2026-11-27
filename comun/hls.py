@@ -24,8 +24,9 @@ try:
     from affine import Affine
     from pystac_client import Client
     from rasterio.enums import Resampling
+    from rasterio.errors import WindowError
     from rasterio.warp import reproject, transform_bounds
-    from rasterio.windows import from_bounds
+    from rasterio.windows import Window, from_bounds, intersection
 
     DISPONIBLE = True
 except ImportError:  # pragma: no cover - optional runtime dependency
@@ -116,6 +117,23 @@ def buscar_items(
     return items[: max(1, int(max_items))]
 
 
+def _dentro(src, bbox):
+    """Ventana de `bbox` recortada a los limites del raster, o ``None`` si no toca.
+
+    Una caja grande cruza varias escenas: para la que cubre solo una parte, la
+    ventana de `bbox` arranca con offset negativo. Leerla sin recortar desplaza
+    el contenido, porque `read` devuelve el intersecto y `window_transform`
+    describe la ventana completa. Recortando primero, ambos describen lo mismo.
+    """
+    try:
+        dentro = intersection(_ventana(src, bbox), Window(0, 0, src.width, src.height))
+    except WindowError:
+        return None
+    if dentro.width < 1 or dentro.height < 1:
+        return None
+    return dentro.round_offsets().round_lengths()
+
+
 def _leer_bandas(item, bbox, sensor: str, bandas=None):
     item = pc.sign(deepcopy(item))
     bandas = bandas or BANDAS[sensor]
@@ -127,7 +145,9 @@ def _leer_bandas(item, bbox, sensor: str, bandas=None):
     crs_origen = None
     for banda in bandas:
         with rasterio.open(item.assets[banda].href) as src:
-            ventana = _ventana(src, bbox)
+            ventana = _dentro(src, bbox)
+            if ventana is None:
+                return None
             if transform_origen is None:
                 transform_origen = src.window_transform(ventana)
                 crs_origen = src.crs
@@ -158,6 +178,8 @@ def componer_ndvi(
     for item in items:
         try:
             datos, transform, crs = _leer_bandas(item, bbox, sensor)
+            if datos is None:
+                continue
             ndvi = (datos[nir] - datos["B04"]) / np.maximum(
                 datos[nir] + datos["B04"], 1e-6
             )
@@ -216,6 +238,8 @@ def componer_color_reflectancia(
             datos, transform, crs = _leer_bandas(
                 item, bbox, sensor, bandas=BANDAS_COLOR[sensor]
             )
+            if datos is None:
+                continue
             valido = mascara_fmask(datos["Fmask"])
             canales = {}
             for canal, banda in (("R", "B04"), ("G", "B03"), ("B", "B02")):

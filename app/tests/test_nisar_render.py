@@ -339,7 +339,11 @@ class RenderNisar(unittest.TestCase):
 
             datos = json.loads(mascara.read_text(encoding="utf-8"))
             self.assertEqual(datos["type"], "FeatureCollection")
-            self.assertEqual(datos["epsg_origen"], meta["epsg"])
+            # Las coordenadas se escriben en grados (el area se mide con Geod):
+            # `epsg_origen` declara el CRS de la geometria y el del raster queda
+            # aparte, en `epsg_raster`.
+            self.assertEqual(datos["epsg_origen"], 4326)
+            self.assertEqual(datos["epsg_raster"], meta["epsg"])
             self.assertEqual(len(datos["features"]), 1)
             feature = datos["features"][0]
             self.assertEqual(feature["properties"]["clase"], "perdida")
