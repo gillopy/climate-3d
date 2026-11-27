@@ -133,5 +133,41 @@ class PasadaCompleta(unittest.TestCase):
         self.assertFalse(nisar_cambio._misma_pasada(sin_fecha, type("_Item", (), {"datetime": None})()))
 
 
+class EleccionDelProveedor(unittest.TestCase):
+    """`auto` compara fecha, resolucion y nubes en la misma escala."""
+
+    def test_los_10m_ganan_a_dos_dias_de_diferencia(self):
+        # Sentinel-2 (10 m) a 2 dias contra HLS (30 m) del mismo dia.
+        self.assertLess(
+            nisar_cambio._puntaje(2, 0, 10),
+            nisar_cambio._puntaje(0, 0, 30),
+        )
+
+    def test_los_30m_ganan_pasados_tres_dias(self):
+        self.assertGreater(
+            nisar_cambio._puntaje(3, 0, 10),
+            nisar_cambio._puntaje(0, 0, 30),
+        )
+
+    def test_la_nubosidad_desempata_a_igual_resolucion(self):
+        self.assertLess(
+            nisar_cambio._puntaje(0, 5, 10),
+            nisar_cambio._puntaje(0, 35, 10),
+        )
+
+    def test_dias_de_una_escena(self):
+        item = type("_Item", (), {"datetime": datetime(2026, 11, 9, 14, 7)})()
+        self.assertEqual(
+            nisar_cambio._dias_de(item, datetime(2026, 11, 12).date()), 3.0
+        )
+
+    def test_sin_fecha_cuesta_infinito(self):
+        sin_fecha = type("_Item", (), {"datetime": None})()
+        self.assertEqual(
+            nisar_cambio._dias_de(sin_fecha, datetime(2026, 11, 12).date()),
+            float("inf"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

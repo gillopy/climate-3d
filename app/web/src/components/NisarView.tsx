@@ -2041,7 +2041,7 @@ export function NisarView() {
                                 <option value="sentinel2">Sentinel-2 L2A (10 m)</option>
                                 <option value="hls">HLS L30/S30 (Landsat 8/9 + Sentinel-2)</option>
                                 <option value="landsat">Landsat 8/9 (HLS L30, 30 m)</option>
-                                <option value="auto">Auto: Sentinel-2 y Landsat (HLS)</option>
+                                <option value="auto">Auto: mejor resolución, nubes y fecha</option>
                               </select>
                             </label>
                             <label className="nisar__ancho nisar__check">

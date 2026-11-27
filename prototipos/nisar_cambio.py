@@ -136,6 +136,34 @@ def _guardar_panel(
     return ruta
 
 
+# Seleccion del proveedor optico en modo `auto`: fecha, resolucion y nubes se
+# comparan en la misma escala, en "dias equivalentes". 10 m cuesta 1,2 dias y
+# 30 m cuesta 3,6, asi que un Sentinel-2 a 2 dias le gana a un HLS del mismo dia
+# y a 3 dias pierde. Sin este criterio, `auto` elegia por fecha y descartaba los
+# 10 m por una diferencia que no cambia el color.
+PESO_DIA = 1.0
+PESO_METRO = 0.12
+PESO_NUBE = 0.05
+
+
+def _dias_de(item, fecha) -> float:
+    """Dias entre la escena y la fecha pedida; infinito si no declara fecha."""
+    momento = getattr(item, "datetime", None)
+    if momento is None:
+        return float("inf")
+    return float(abs((momento.date() - fecha).days))
+
+
+def _puntaje(dias: float, nubes: float, mpp: float) -> float:
+    """Costo de una escena optica; menos es mejor.
+
+    La resolucion pesa como dias equivalentes para compararla con la cercania
+    temporal en la misma unidad, y la nubosidad como fraccion de dia: 40 % de
+    nubes cuesta 2 dias.
+    """
+    return dias * PESO_DIA + mpp * PESO_METRO + nubes * PESO_NUBE
+
+
 def _misma_pasada(a, b) -> bool:
     """Misma orbita: mismo dia y hora, distinta tile.
 
@@ -704,7 +732,7 @@ def main() -> int:
         default="sentinel2",
         help=(
             "proveedor optico para NDVI y color real: Sentinel-2 (10 m), "
-            "hls (L30/S30), landsat (HLS L30) o auto"
+            "hls (L30/S30), landsat (HLS L30) o auto (resolucion, nubes y fecha)"
         ),
     )
     ap.add_argument(
@@ -1075,29 +1103,33 @@ def main() -> int:
 
         def _proveedores_opticos():
             if args.optico == "sentinel2":
-                return [("sentinel2", sentinel2, None)]
+                return [("sentinel2", sentinel2, None, 10.0)]
             if args.optico == "hls":
-                return [("hls_l30", hls, "l30"), ("hls_s30", hls, "s30")]
+                return [
+                    ("hls_l30", hls, "l30", 30.0),
+                    ("hls_s30", hls, "s30", 30.0),
+                ]
             if args.optico == "landsat":
                 # HLS L30 es Landsat 8/9 OLI armonizado a 30 m: es el camino
                 # Landsat del visor, sin depender de que S30 este mas cerca.
-                return [("hls_l30", hls, "l30")]
+                return [("hls_l30", hls, "l30", 30.0)]
             return [
-                ("hls_l30", hls, "l30"),
-                ("hls_s30", hls, "s30"),
-                ("sentinel2", sentinel2, None),
+                ("sentinel2", sentinel2, None, 10.0),
+                ("hls_l30", hls, "l30", 30.0),
+                ("hls_s30", hls, "s30", 30.0),
             ]
 
         def _ndvi(fecha_texto: str) -> tuple[np.ndarray | None, list[dict], str]:
             """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla."""
             motivos = []
-            for nombre, modulo, sensor in _proveedores_opticos():
+            fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
+            candidatos = []
+            for nombre, modulo, sensor, mpp in _proveedores_opticos():
                 if not modulo.DISPONIBLE:
                     motivos.append(f"{nombre}: faltan dependencias")
                     continue
+                kwargs = {"sensor": sensor} if sensor else {}
                 try:
-                    fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-                    kwargs = {"sensor": sensor} if sensor else {}
                     items = modulo.buscar_items(
                         (oeste, sur, este, norte),
                         fecha,
@@ -1106,9 +1138,31 @@ def main() -> int:
                         int(args.max_items),
                         **kwargs,
                     )
-                    if not items:
-                        motivos.append(f"sin {nombre} cerca de {fecha_texto[:10]}")
-                        continue
+                except Exception as exc:  # noqa: BLE001 - provider optional
+                    motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+                    continue
+                if not items:
+                    motivos.append(f"sin {nombre} cerca de {fecha_texto[:10]}")
+                    continue
+                cercano = optico.ordenar_por_cercania(items, fecha)[0]
+                # El compuesto usa varios items: la nubosidad que importa es la
+                # del mas limpio, no la del primero de la lista.
+                nubes = min(
+                    float(item.properties.get("eo:cloud_cover", 100.0))
+                    for item in items
+                )
+                candidatos.append(
+                    (
+                        _puntaje(_dias_de(cercano, fecha), nubes, mpp),
+                        nombre,
+                        modulo,
+                        kwargs,
+                        items,
+                    )
+                )
+            candidatos.sort(key=lambda c: c[0])
+            for _, nombre, modulo, kwargs, items in candidatos:
+                try:
                     ndvi, usados = modulo.componer_ndvi(
                         items,
                         (oeste, sur, este, norte),
@@ -1118,13 +1172,14 @@ def main() -> int:
                         px,
                         **kwargs,
                     )
-                    if ndvi is None or not np.isfinite(ndvi).any():
-                        motivos.append(f"{nombre}: compuesto NDVI vacio")
-                        continue
-                    optico_meta["fuente"] = nombre
-                    return ndvi, usados, ""
                 except Exception as exc:  # noqa: BLE001 - provider optional
                     motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+                    continue
+                if ndvi is None or not np.isfinite(ndvi).any():
+                    motivos.append(f"{nombre}: compuesto NDVI vacio")
+                    continue
+                optico_meta["fuente"] = nombre
+                return ndvi, usados, ""
             return None, [], "; ".join(motivos) or "sin proveedor óptico disponible"
 
         def _indices(fecha_texto: str):
@@ -1353,18 +1408,18 @@ def main() -> int:
         # check del visor y viaja como --color-out.
         color_meta = None
         if args.color_out:
-            def _dias_de(item, fecha):
-                momento = getattr(item, "datetime", None)
-                if momento is None:
-                    return float("inf")
-                return abs((momento.date() - fecha).days)
+            def _color_de(fecha_texto: str, solo: str | None = None):
+                """Reflectancia R/G/B de la escena mas cercana a `fecha_texto`.
 
-            def _color_de(fecha_texto: str):
-                """Reflectancia R/G/B de la escena mas cercana a `fecha_texto`."""
+                `solo` fuerza un proveedor (se usa para que las dos fechas del
+                par salgan de la misma fuente).
+                """
                 fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
                 candidatos = []
                 motivos = []
-                for nombre, modulo, sensor in _proveedores_opticos():
+                for nombre, modulo, sensor, mpp in _proveedores_opticos():
+                    if solo and nombre != solo:
+                        continue
                     if not modulo.DISPONIBLE:
                         motivos.append(f"{nombre}: faltan dependencias")
                         continue
@@ -1375,7 +1430,10 @@ def main() -> int:
                             fecha,
                             int(args.dias),
                             float(args.nubes),
-                            3,
+                            # El color necesita TODAS las tiles de la pasada: la
+                            # caja de 51 km cruza 4, y con 3 quedaba un
+                            # rectangulo negro en la esquina sin escena.
+                            max(int(args.max_items), 6),
                             orden="cercania",
                             **kwargs,
                         )
@@ -1387,20 +1445,26 @@ def main() -> int:
                         continue
                     cercano = optico.ordenar_por_cercania(items, fecha)[0]
                     pasada = [i for i in items if _misma_pasada(i, cercano)]
-                    candidatos.append((nombre, modulo, sensor, cercano, kwargs, pasada))
+                    nubes = float(cercano.properties.get("eo:cloud_cover", 100.0))
+                    candidatos.append(
+                        (
+                            _puntaje(_dias_de(cercano, fecha), nubes, mpp),
+                            nombre,
+                            modulo,
+                            sensor,
+                            cercano,
+                            kwargs,
+                            pasada,
+                        )
+                    )
                 if not candidatos:
                     return None, {"fuente": None, "item": None, "nubes": None,
                                   "motivo": "; ".join(motivos) or "sin proveedor optico"}
-                # El mas proximo entre TODOS los proveedores permitidos: puede
-                # ser Sentinel-2 a 1 dia aunque HLS tenga una a 12.
-                candidatos.sort(
-                    key=lambda c: (
-                        _dias_de(c[3], fecha),
-                        float(c[3].properties.get("eo:cloud_cover", 100.0)),
-                    )
-                )
+                # Mejor costo total entre TODOS los proveedores permitidos: los
+                # 10 m de Sentinel-2 ganan a 30 m si la fecha no difiere mucho.
+                candidatos.sort(key=lambda c: c[0])
                 motivos = motivos[-2:]
-                for nombre, modulo, sensor, item, kwargs, pasada in candidatos[:3]:
+                for _, nombre, modulo, sensor, item, kwargs, pasada in candidatos[:3]:
                     try:
                         capas, _ = modulo.componer_color_reflectancia(
                             pasada,
@@ -1416,6 +1480,15 @@ def main() -> int:
                         continue
                     if capas and all(np.isfinite(capas[c]).any() for c in ("R", "G", "B")):
                         momento = getattr(item, "datetime", fecha)
+                        cobertura = round(float(np.isfinite(capas["R"]).mean()), 3)
+                        if cobertura < 0.95:
+                            # Puede ser una tile que falta en la pasada o nubes
+                            # enmascaradas por SCL; las dos dejan NaN.
+                            print(
+                                f"aviso: color real {nombre} {fecha_texto[:10]} "
+                                f"cubre {cobertura:.0%} de la caja "
+                                "(nubes o tiles faltantes)"
+                            )
                         return capas, {
                             "fuente": nombre,
                             "item": getattr(item, "id", None),
@@ -1423,9 +1496,8 @@ def main() -> int:
                             "nubes": round(
                                 float(item.properties.get("eo:cloud_cover", 100.0)), 2
                             ),
-                            # Que parte de la caja dejo con dato la pasada elegida:
-                            # el borde de swath deja un triangulo sin escena.
-                            "cobertura": round(float(np.isfinite(capas["R"]).mean()), 3),
+                            # Que parte de la caja dejo con dato la pasada elegida.
+                            "cobertura": cobertura,
                             "motivo": "",
                         }
                     motivos.append(f"{nombre}: compuesto de color vacio")
@@ -1437,6 +1509,37 @@ def main() -> int:
                 texto = escena.fecha or escena.ruta.stem
                 capas, info = _color_de(texto)
                 lados[etiqueta] = {"capas": capas, "fecha_granulo": texto, **info}
+
+            # Mismo proveedor en las dos fechas cuando se pueda: un antes/despues
+            # con 10 m a un lado y 30 m al otro no se compara. Se recompone el
+            # lado que quedo en peor resolucion con la fuente del otro; si esa
+            # fuente no tiene escena para esa fecha, se conserva el original.
+            fuentes = {lado["fuente"] for lado in lados.values() if lado["capas"]}
+            if len(fuentes) > 1:
+                mpps = {
+                    nombre: mpp for nombre, _, _, mpp in _proveedores_opticos()
+                }
+                preferida = min(fuentes, key=lambda n: mpps.get(n, 30.0))
+                for etiqueta, lado in lados.items():
+                    if not lado["capas"] or lado["fuente"] == preferida:
+                        continue
+                    capas, info = _color_de(lado["fecha_granulo"], solo=preferida)
+                    if capas:
+                        print(
+                            f"color real {etiqueta}: {lado['fuente']} -> {preferida} "
+                            "(misma fuente en las dos fechas)"
+                        )
+                        lados[etiqueta] = {
+                            "capas": capas,
+                            "fecha_granulo": lado["fecha_granulo"],
+                            **info,
+                        }
+                    else:
+                        print(
+                            f"aviso: {preferida} sin escena para el {etiqueta}; "
+                            f"queda {lado['fuente']}"
+                        )
+
             escala = optico.escala_comun(
                 [lado["capas"] for lado in lados.values() if lado["capas"]]
             )
