@@ -169,5 +169,47 @@ class EleccionDelProveedor(unittest.TestCase):
         )
 
 
+class PasadaMasCompleta(unittest.TestCase):
+    """El compuesto usa un solo dia: el que trae mas tiles de la caja."""
+
+    def _item(self, dia, tile, nubes=0.0):
+        item = type("_Item", (), {})()
+        item.id = f"T20K{tile}"
+        item.datetime = datetime.strptime(dia, "%Y-%m-%d")
+        item.properties = {"eo:cloud_cover": nubes}
+        return item
+
+    def test_elige_la_pasada_con_mas_tiles_aunque_tenga_mas_nubes(self):
+        # Caso real: 3 tiles del 09/11 + 1 del 04/11 con menos nubes.
+        items = [
+            self._item("2026-11-09", "QC", 0.0),
+            self._item("2026-11-09", "QB", 0.0),
+            self._item("2026-11-04", "PC", 1.1),
+            self._item("2026-11-09", "PC", 1.2),
+            self._item("2026-11-09", "PB", 3.6),
+        ]
+        elegidos = nisar_cambio._pasada_mas_completa(
+            items, datetime(2026, 11, 16).date()
+        )
+        self.assertEqual(len(elegidos), 4)
+        self.assertEqual({str(i.datetime)[:10] for i in elegidos}, {"2026-11-09"})
+        self.assertEqual(
+            sorted(i.id[-3:] for i in elegidos), ["KPB", "KPC", "KQB", "KQC"]
+        )
+
+    def test_a_igual_cantidad_prefiere_la_fecha_pedida(self):
+        items = [
+            self._item("2026-11-04", "PC", 0.5),
+            self._item("2026-11-09", "QC", 2.0),
+        ]
+        elegidos = nisar_cambio._pasada_mas_completa(
+            items, datetime(2026, 11, 9).date()
+        )
+        self.assertEqual(str(elegidos[0].datetime)[:10], "2026-11-09")
+
+    def test_sin_items_devuelve_lo_recibido(self):
+        self.assertEqual(nisar_cambio._pasada_mas_completa([], datetime(2026, 11, 9).date()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,6 +179,36 @@ def _misma_pasada(a, b) -> bool:
     return abs(hora_a - hora_b) <= timedelta(hours=1)
 
 
+def _pasada_mas_completa(items, fecha):
+    """Tiles de UNA sola orbita: la que mas cubre la caja.
+
+    `buscar_items` ordena por nubosidad global, asi que dentro del limite de
+    items mezcla tiles de dias distintos. Componer dos fechas en la misma
+    mediana cambia el indice, y el tile que queda afuera deja un rectangulo
+    negro en la esquina. Se elige un solo dia: el que trae mas tiles, y a
+    igualdad el mas cercano a la fecha pedida.
+    """
+    grupos: dict[str, list] = {}
+    for item in items:
+        dia = str(getattr(item, "datetime", ""))[:10]
+        grupos.setdefault(dia, []).append(item)
+    if not grupos:
+        return items
+
+    def clave(grupo):
+        dia, lote = grupo
+        try:
+            dias = abs((datetime.strptime(dia, "%Y-%m-%d").date() - fecha).days)
+        except ValueError:
+            dias = 0
+        nubes = sum(
+            float(item.properties.get("eo:cloud_cover", 100.0)) for item in lote
+        ) / max(1, len(lote))
+        return (-len(lote), dias, nubes)
+
+    return min(grupos.items(), key=clave)[1]
+
+
 def _px_panel(forma) -> int:
     """Ancho en px de cada panel del compuesto ``comparar``.
 
@@ -1135,7 +1165,7 @@ def main() -> int:
                         fecha,
                         int(args.dias),
                         float(args.nubes),
-                        int(args.max_items),
+                        max(int(args.max_items) * 2, 8),
                         **kwargs,
                     )
                 except Exception as exc:  # noqa: BLE001 - provider optional
@@ -1144,6 +1174,8 @@ def main() -> int:
                 if not items:
                     motivos.append(f"sin {nombre} cerca de {fecha_texto[:10]}")
                     continue
+                # Una sola pasada: mezclar dias en la mediana cambia el NDVI.
+                items = _pasada_mas_completa(items, fecha)
                 cercano = optico.ordenar_por_cercania(items, fecha)[0]
                 # El compuesto usa varios items: la nubosidad que importa es la
                 # del mas limpio, no la del primero de la lista.
@@ -1193,10 +1225,14 @@ def main() -> int:
                     fecha,
                     int(args.dias),
                     float(args.nubes),
-                    int(args.max_items),
+                    # Margen de tiles: la caja cruza 4 y el limite por nubosidad
+                    # puede traer escenas de otra fecha en lugar de la cuarta
+                    # tile de la pasada.
+                    max(int(args.max_items) * 2, 8),
                 )
                 if not items:
                     return None, [], f"sin Sentinel-2 cerca de {fecha_texto[:10]}"
+                items = _pasada_mas_completa(items, fecha)
                 capas, usados = sentinel2.componer_indices(
                     items,
                     (oeste, sur, este, norte),
