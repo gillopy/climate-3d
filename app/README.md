@@ -837,10 +837,15 @@ El job `nisar_render` despacha por `producto`:
   `--agua-natural` usa Natural Earth 10m, que resultó demasiado grueso para
   bosque y queda solo como demo.
   La **serie** (`--serie a.h5;b.h5;c.h5`, mínimo 3 fechas del mismo track/frame)
-  compara cada fecha contra la mediana de las anteriores, exige que la caída se
-  sostenga en todas las posteriores y escribe un PNG con el color por fecha de
-  cambio más `por_fecha` en el JSON. La coherencia espacial 3×3 es la misma del
-  modo par.
+  usa la **primera fecha como referencia**, le resta a cada fecha posterior el
+  corrimiento global (mediana del delta, igual que el par: la calibración y la
+  humedad mueven el histograma entero), exige que la caída se sostenga en todas
+  las posteriores y escribe un PNG con el color por fecha de cambio más
+  `por_fecha` en el JSON. La puerta de bosque (`--hv-min`) se evalúa sobre la
+  referencia, no sobre la fecha de detección: si no, el desmonte fuerte —el que
+  cruza el umbral por abajo— se perdía. La coherencia espacial 3×3 es la misma
+  del modo par, y las hectáreas por fecha suman `perdida_ha` (`sin_fecha_ha`
+  informa lo que la mayoría 3×3 dejó sin fecha, normalmente 0).
 - **Serie temporal** (`nisar_serie.py`): usa todas las fechas locales del mismo
   track/frame/colección (mínimo 2), arma la serie de HV/HH/RVI, el compuesto
   mediano y el mapa CUSUM con la fecha de cambio y hectáreas por fecha.

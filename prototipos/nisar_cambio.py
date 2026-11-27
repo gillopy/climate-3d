@@ -469,42 +469,33 @@ def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
                 )
 
         umbral = abs(float(args.umbral))
-        mascara, fecha, por_fecha = cambio_serie.detectar(
+        mascara, fecha, _ = cambio_serie.detectar(
             db, valido, umbral, float(args.hv_min)
         )
         # Coherencia espacial: el mismo 3x3 que el modo par, para que un píxel
         # aislado de speckle no se convierta en "pérdida persistente".
         if mascara.any():
             mascara = nisar.mayoria3(mascara)
-            fecha = np.where(mascara, fecha, -1)
-            # Un píxel que gana por mayoría puede no tener fecha propia: hereda
-            # la del vecino más temprano para que el color no quede en blanco.
-            sin_fecha = mascara & (fecha < 0)
-            if sin_fecha.any():
-                alto, ancho = fecha.shape
-                relleno = np.pad(fecha, 1, constant_values=-1)
-                minimos = np.full(fecha.shape, 127, dtype=np.int16)
-                for dy in (0, 1, 2):
-                    for dx in (0, 1, 2):
-                        if dy == 1 and dx == 1:
-                            continue
-                        vecino = relleno[dy : dy + alto, dx : dx + ancho]
-                        minimos = np.where(
-                            (vecino >= 0) & (vecino < minimos), vecino, minimos
-                        )
-                fecha = np.where(sin_fecha & (minimos < 127), minimos, fecha).astype(
-                    np.int8
-                )
-            por_fecha = [
-                int((mascara & (fecha == indice)).sum())
-                for indice in range(len(escenas))
-            ]
+            # Se heredan las fechas originales, no las ya filtradas por mayoría.
+            fecha = cambio_serie.heredar_fecha(mascara, fecha)
         if agua_mascara is not None:
             en_agua = int((mascara & agua_mascara).sum())
             if en_agua:
                 print(f"agua: {en_agua} px de la mascara caian en agua; se descartan")
             mascara &= ~agua_mascara
             fecha = np.where(mascara, fecha, -1)
+        # Se cuenta al final, con la máscara definitiva: si no, las hectáreas
+        # por fecha no suman el total y el JSON se contradice.
+        por_fecha = [
+            int((mascara & (fecha == indice)).sum())
+            for indice in range(len(escenas))
+        ]
+        sin_fecha = int((mascara & (fecha < 0)).sum())
+        if sin_fecha:
+            print(
+                f"aviso: {sin_fecha} px en la mascara sin fecha de cambio "
+                "(quedan en gris)"
+            )
 
         vmin, vmax = nisar.limites(db[-1][np.isfinite(db[-1])])
         fondo = nisar.paleta("gray", nisar.normalizar(db[-1], vmin, vmax))
@@ -561,8 +552,10 @@ def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
             "hv_min_db": float(args.hv_min),
             "looks_min": looks_min,
             "looks_mediana": [round(float(r.looks_mediana), 2) for r in recortes],
+            "corrimiento_db": cambio_serie.corrimientos(db, valido),
             "agua": agua_meta,
             "perdida_ha": round(perdida_ha, 1),
+            "sin_fecha_ha": round(nisar.hectareas(sin_fecha, mpp_x, mpp_y), 1),
             "por_fecha": [
                 {
                     "fecha": escenas[indice].fecha,

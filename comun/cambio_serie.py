@@ -1,15 +1,24 @@
 """Detección de cambio sobre una serie corta de fechas NISAR (HV en dB).
 
 Un par de fechas confunde humedad con desmonte: la referencia es una sola
-pasada. Con N fechas el criterio pasa a ser temporal y físico:
+pasada y el umbral termina midiendo el offset radiométrico entre escenas. Con N
+fechas el criterio pasa a ser temporal:
 
-1. Para cada fecha `i`, la referencia es la **mediana de todas las anteriores**
-   (en dB), no la escena previa sola.
+1. La referencia es la **primera fecha** de la serie, corregida por el
+   corrimiento global de cada fecha posterior (mediana del delta, la misma
+   corrección del modo par). Dos pasadas del mismo track no salen con el mismo
+   nivel absoluto.
 2. Hay cambio si `HV_i` cae `umbral` dB por debajo de esa referencia y el píxel
-   era bosque (`HV > hv_min`).
+   **era bosque** en la referencia (`base > hv_min`). La puerta mira la
+   referencia, no la fecha de detección: el píxel que más perdió suele quedar
+   por debajo de `hv_min` justamente por el cambio.
 3. La caída tiene que **sostenerse** en todas las fechas posteriores con dato:
-   un pixel que rebrota es cosecha o pulso de humedad, no desmonte.
+   un píxel que rebrota es cosecha o pulso de humedad, no desmonte.
 4. La **fecha de cambio** es la primera que cumple las tres condiciones.
+
+Se usa la primera fecha y no una mediana móvil porque la mediana móvil pierde
+las pérdidas graduales: un píxel que baja 0,8 dB por fecha acumula 2,4 dB en
+tres fechas y nunca muestra un salto mayor al umbral.
 
 Es lógica pura (numpy) para poder probarla sin h5 ni red; el script arma la pila
 y decide qué hacer con el resultado.
@@ -21,18 +30,79 @@ import warnings
 import numpy as np
 
 
+def _corrimiento(delta: np.ndarray, valido: np.ndarray) -> float:
+    """Mediana del delta sobre los píxeles comparables (offset global en dB)."""
+    muestra = np.asarray(delta)[valido & np.isfinite(delta)]
+    if muestra.size == 0:
+        return 0.0
+    return float(np.median(muestra))
+
+
+def heredar_fecha(
+    mascara: np.ndarray, fecha: np.ndarray, pasadas: int = 6
+) -> np.ndarray:
+    """Fecha más temprana del entorno para los píxeles que no tienen la propia.
+
+    Un filtro de mayoría 3x3 puede agregar un píxel que nunca fue candidato. Se
+    hereda la fecha del vecino más temprano para que el color por fecha cubra
+    toda la máscara y las hectáreas por fecha sumen el total.
+
+    Las fechas originales se conservan como donantes aunque la mayoría 3x3 las
+    haya descartado: son detecciones reales, y borrarlas antes de heredar deja
+    los huecos sin ninguna referencia.
+    """
+    fecha = np.asarray(fecha).astype(np.int8).copy()
+    mascara = np.asarray(mascara, dtype=bool)
+    alto, ancho = fecha.shape
+    for _ in range(max(1, int(pasadas))):
+        sin_fecha = mascara & (fecha < 0)
+        if not sin_fecha.any():
+            break
+        relleno = np.pad(fecha, 1, constant_values=-1)
+        minimos = np.full(fecha.shape, 127, dtype=np.int16)
+        for dy in (0, 1, 2):
+            for dx in (0, 1, 2):
+                if dy == 1 and dx == 1:
+                    continue
+                vecino = relleno[dy : dy + alto, dx : dx + ancho]
+                minimos = np.where((vecino >= 0) & (vecino < minimos), vecino, minimos)
+        fecha = np.where(sin_fecha & (minimos < 127), minimos, fecha).astype(np.int8)
+    return np.where(mascara, fecha, -1).astype(np.int8)
+
+
+def corrimientos(pila: np.ndarray, valido: np.ndarray) -> list[float]:
+    """Offsets globales en dB de cada fecha respecto de la primera.
+
+    Transparencia para el JSON: si una fecha viene corrida 3 dB, el detector lo
+    resta y el usuario tiene que poder verlo.
+    """
+    pila = np.asarray(pila, dtype=np.float32)
+    valido = np.asarray(valido, dtype=bool)
+    salida = [0.0]
+    for i in range(1, pila.shape[0]):
+        delta = pila[i] - pila[0]
+        comparable = valido[i] & valido[0] & np.isfinite(delta)
+        salida.append(round(_corrimiento(delta, comparable), 2))
+    return salida
+
+
 def detectar(
     pila: np.ndarray,
     valido: np.ndarray,
     umbral: float,
     hv_min: float,
+    corregir: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, list[int]]:
     """Máscara, índice de la fecha de cambio y píxeles por fecha.
 
     ``pila`` y ``valido`` tienen forma ``(n, alto, ancho)``. El índice devuelto
     es -1 donde no se detectó cambio. ``por_fecha[i]`` cuenta los píxeles cuya
-    primera detección ocurrió en la fecha ``i`` (el 0 nunca es cambio: necesita
-    al menos una referencia).
+    primera detección ocurrió en la fecha ``i`` (la 0 nunca cambia: es la
+    referencia).
+
+    Con ``corregir=False`` no se resta el corrimiento global; sirve para probar
+    la lógica de persistencia sobre escenas sintéticas uniformes, donde la
+    mediana del delta sería el propio cambio.
     """
     pila = np.asarray(pila, dtype=np.float32)
     valido = np.asarray(valido, dtype=bool)
@@ -47,27 +117,36 @@ def detectar(
     fecha = np.full((alto, ancho), -1, dtype=np.int8)
     por_fecha = [0] * n
 
+    base = pila[0]
+    umbral = abs(float(umbral))
+    hv_min = float(hv_min)
+
+    deltas: list[np.ndarray] = []
+    for i in range(n):
+        if i == 0:
+            deltas.append(np.zeros((alto, ancho), dtype=np.float32))
+            continue
+        delta = pila[i] - base
+        comparable = valido[i] & valido[0] & np.isfinite(delta)
+        if corregir:
+            delta = delta - _corrimiento(delta, comparable)
+        deltas.append(delta.astype(np.float32))
+
     for i in range(1, n):
-        previas = np.where(valido[:i], pila[:i], np.nan)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            base = np.nanmedian(previas, axis=0).astype(np.float32)
-        caida = pila[i] - base
         candidato = (
             valido[i]
+            & valido[0]
             & np.isfinite(base)
             & np.isfinite(pila[i])
-            & (pila[i] > float(hv_min))
-            & (caida < -abs(float(umbral)))
+            & (base > hv_min)
+            & (deltas[i] < -umbral)
         )
         if not candidato.any():
             continue
         sostiene = np.ones((alto, ancho), dtype=bool)
         for j in range(i + 1, n):
             # Una fecha sin dato no confirma ni niega: no bloquea la persistencia.
-            sostiene &= (~valido[j]) | (
-                np.isfinite(pila[j]) & (pila[j] < base - abs(float(umbral)))
-            )
+            sostiene &= (~valido[j]) | (np.isfinite(deltas[j]) & (deltas[j] < -umbral))
         nuevo = candidato & sostiene & ~mascara
         if nuevo.any():
             mascara |= nuevo
@@ -75,4 +154,3 @@ def detectar(
             por_fecha[i] = int(nuevo.sum())
 
     return mascara, fecha, por_fecha
-
