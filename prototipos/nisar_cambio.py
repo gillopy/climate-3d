@@ -469,8 +469,39 @@ def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
                 )
 
         umbral = abs(float(args.umbral))
+        fechas_iso = [escena.fecha[:10] for escena in escenas]
+        referencias = [0] * len(escenas)
+        estacional = {
+            "activa": bool(args.estacional),
+            "tolerancia_dias": int(args.estacional_dias),
+            "aplicado": False,
+            "pares": [],
+        }
+        if args.estacional:
+            crudas = cambio_serie.referencias_estacionales(
+                fechas_iso, int(args.estacional_dias)
+            )
+            estacional["pares"] = [
+                {"fecha": fechas_iso[i], "referencia": fechas_iso[crudas[i]]}
+                for i in range(1, len(escenas))
+                if crudas[i] >= 0
+            ]
+            # -1 (sin partner) cae en la primera fecha, que es el modo de siempre.
+            referencias = [0 if indice < 0 else indice for indice in crudas]
+            referencias[0] = 0
+            if estacional["pares"]:
+                estacional["aplicado"] = True
+                print(
+                    f"estacional: {len(estacional['pares'])} de "
+                    f"{len(escenas) - 1} fechas con el mismo mes de otro anio"
+                )
+            else:
+                print(
+                    "aviso: la serie no cubre dos anios con la misma estacion; "
+                    "se mide contra la primera fecha (sin baseline estacional)"
+                )
         mascara, fecha, _ = cambio_serie.detectar(
-            db, valido, umbral, float(args.hv_min)
+            db, valido, umbral, float(args.hv_min), referencias=referencias
         )
         # Coherencia espacial: el mismo 3x3 que el modo par, para que un píxel
         # aislado de speckle no se convierta en "pérdida persistente".
@@ -552,7 +583,8 @@ def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
             "hv_min_db": float(args.hv_min),
             "looks_min": looks_min,
             "looks_mediana": [round(float(r.looks_mediana), 2) for r in recortes],
-            "corrimiento_db": cambio_serie.corrimientos(db, valido),
+            "corrimiento_db": cambio_serie.corrimientos(db, valido, referencias),
+            "estacional": estacional,
             "agua": agua_meta,
             "perdida_ha": round(perdida_ha, 1),
             "sin_fecha_ha": round(nisar.hectareas(sin_fecha, mpp_x, mpp_y), 1),
@@ -587,6 +619,17 @@ def main() -> int:
         "--serie",
         default=None,
         help="rutas .h5 separadas por ';' (minimo 3): detecta cambio persistente y fecha",
+    )
+    ap.add_argument(
+        "--estacional",
+        action="store_true",
+        help="en la serie, medir cada fecha contra el mismo mes de otro anio",
+    )
+    ap.add_argument(
+        "--estacional-dias",
+        type=int,
+        default=60,
+        help="tolerancia en dias para emparejar la estacion (default 60)",
     )
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=2400)

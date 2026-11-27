@@ -157,6 +157,93 @@ class DeteccionEnSerie(unittest.TestCase):
             cambio_serie.detectar(np.zeros((2, 2)), np.ones((2, 2), bool), 2, -15)
         with self.assertRaises(ValueError):
             cambio_serie.detectar(np.zeros((1, 2, 2)), np.ones((1, 2, 2), bool), 2, -15)
+        with self.assertRaises(ValueError):
+            cambio_serie.detectar(
+                np.zeros((2, 2, 2)), np.ones((2, 2, 2), bool), 2, -15, referencias=[0, 5]
+            )
+
+
+@unittest.skipIf(cambio_serie is None, "falta numpy")
+class Estacional(unittest.TestCase):
+    def test_empareja_el_mismo_mes_de_otro_anio(self):
+        fechas = ["2025-11-21", "2026-06-13", "2026-11-16"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas)
+
+        self.assertEqual(referencias, [0, -1, 0])
+
+    def test_no_empareja_dentro_del_mismo_anio(self):
+        fechas = ["2026-06-13", "2026-11-16", "2026-11-25"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas)
+
+        self.assertEqual(referencias, [0, -1, -1])
+
+    def test_empareja_noviembre_de_dos_anios(self):
+        fechas = ["2025-11-21", "2026-06-13", "2026-11-16", "2027-06-20"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas)
+
+        self.assertEqual(referencias, [0, -1, 0, 1])
+
+    def test_diciembre_empareja_con_diciembre_del_anio_anterior(self):
+        fechas = ["2025-12-27", "2026-03-09", "2026-12-15"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas, tolerancia_dias=30)
+
+        self.assertEqual(referencias, [0, -1, 0])
+
+    def test_empareja_con_tolerancia_amplia_cruzando_el_anio(self):
+        fechas = ["2025-12-27", "2026-01-08"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas, tolerancia_dias=40)
+
+        self.assertEqual(referencias, [0, 0])
+
+    def test_sin_partner_cae_en_la_primera(self):
+        fechas = ["2026-06-13", "2026-11-16"]
+
+        referencias = cambio_serie.referencias_estacionales(fechas)
+
+        self.assertEqual(referencias, [0, -1])
+
+    def test_el_baseline_estacional_no_marca_lo_estacional(self):
+        # El píxel está bajo en la estación seca de los dos años: caer contra la
+        # primera fecha no es desmonte, y contra su propio año tampoco.
+        pila = np.full((4, 6, 6), -8.0, dtype=np.float32)
+        for indice in (1, 2, 3):
+            pila[indice, 0, 0] = -13.0
+        valido = np.ones_like(pila, dtype=bool)
+
+        mascara, _, _ = cambio_serie.detectar(
+            pila, valido, 2.0, -15.5, referencias=[0, 0, 0, 2]
+        )
+
+        self.assertFalse(mascara[0, 0])
+
+    def test_el_baseline_estacional_marca_la_caida_contra_el_anio_anterior(self):
+        pila = np.full((4, 6, 6), -8.0, dtype=np.float32)
+        pila[3, 0, 0] = -13.0
+        valido = np.ones_like(pila, dtype=bool)
+
+        mascara, fecha, _ = cambio_serie.detectar(
+            pila, valido, 2.0, -15.5, referencias=[0, 0, 0, 2]
+        )
+
+        self.assertTrue(mascara[0, 0])
+        self.assertEqual(int(fecha[0, 0]), 3)
+
+    def test_los_corrimientos_usan_la_referencia_de_cada_fecha(self):
+        pila = np.full((3, 6, 6), -8.0, dtype=np.float32)
+        pila[1, :, :] = -12.0  # la escena se va 4 dB abajo y se queda
+        pila[2, :, :] = -12.0
+        valido = np.ones_like(pila, dtype=bool)
+
+        propios = cambio_serie.corrimientos(pila, valido, referencias=[0, 0, 1])
+        contra_la_primera = cambio_serie.corrimientos(pila, valido, referencias=[0, 0, 0])
+
+        self.assertEqual(propios[2], 0.0)
+        self.assertEqual(contra_la_primera[2], -4.0)
 
 
 if __name__ == "__main__":

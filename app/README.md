@@ -825,10 +825,13 @@ El job `nisar_render` despacha por `producto`:
   más las dos imágenes de color. Si un lado no consigue escena, el log dice el
   motivo y sale el otro lado, sin cortar la corrida.
   La **calidad del GCOV** se usa de verdad: `mask` (número de subswath),
-  `inputDataExceptionMask` (muestras defectuosas) y `numberOfLooks`
-  (`--looks-min`, default 1,0; por debajo el valor es interpolación). El JSON
-  informa la mediana de miradas por fecha y la **madurez** de la colección:
-  BETA, PROVISIONAL o VALIDATED. Mezclar madureces puede inventar un cambio por
+  `numberOfLooks` (`--looks-min`, default 1,0; por debajo el valor es
+  interpolación) y `inputDataExceptionMask`, que **es un OR de bits**: el bit 2
+  es sample slip (defecto) y los bits 256/512/1024… marcan foco por
+  polarización (encendidos = datos completamente enfocados = buenos). Leerlo
+  como «distinto de cero = defecto» descartaba el 100 % de las escenas P05036
+  (que traen 768 = HH+HV enfocados). El JSON informa la mediana de miradas por
+  fecha y la **madurez** de la colección: BETA, PROVISIONAL o VALIDATED. Mezclar madureces puede inventar un cambio por
   reprocesamiento, así que el par lo avisa y `--exigir-madurez` lo corta; una
   serie mixta siempre corta.
   Con **`--agua`** se descuenta el agua permanente antes de contar hectáreas.
@@ -855,6 +858,13 @@ El job `nisar_render` despacha por `producto`:
   cruza el umbral por abajo— se perdía. La coherencia espacial 3×3 es la misma
   del modo par, y las hectáreas por fecha suman `perdida_ha` (`sin_fecha_ha`
   informa lo que la mayoría 3×3 dejó sin fecha, normalmente 0).
+  Con **`--estacional`** cada fecha se mide contra **el mismo mes de otro año**
+  (`--estacional-dias`, default 60, con distancia circular para que
+  diciembre–enero empareje) en vez de contra la primera fecha. Es la respuesta a
+  la fenología: medido en el Chaco, el par mismo-mes (nov-2025 → nov-2026) da
+  9.558 ha y el cruzado (jun-2026 → nov-2026) 33.316 ha. Las fechas sin partner
+  caen en la primera fecha y el JSON lo informa en `estacional.aplicado` y
+  `estacional.pares`.
 - **Serie temporal** (`nisar_serie.py`): usa todas las fechas locales del mismo
   track/frame/colección (mínimo 2), arma la serie de HV/HH/RVI, el compuesto
   mediano y el mapa CUSUM con la fecha de cambio y hectáreas por fecha.

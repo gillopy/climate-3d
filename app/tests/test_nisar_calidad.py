@@ -66,6 +66,24 @@ class MascaraValida(unittest.TestCase):
 
         np.testing.assert_array_equal(valida, [[True, False], [True, True]])
 
+    def test_los_bits_de_foco_son_buenos_no_defectos(self):
+        # P05036 trae 768 = 256 (HH) | 512 (HV) enfocados: es dato bueno.
+        mascara = np.ones((1, 2), dtype=np.uint8)
+        excepcion = np.array([[768, 65535]], dtype=np.uint16)
+
+        valida = nisar.mascara_valida(mascara, excepcion, pols=["HH", "HV"])
+
+        np.testing.assert_array_equal(valida, [[True, False]])
+
+    def test_un_pixel_a_medio_enfocar_se_descarta(self):
+        # 512 = solo HV enfocado; si se piden HH y HV, falta el bit de HH.
+        mascara = np.ones((1, 1), dtype=np.uint8)
+        excepcion = np.array([[512]], dtype=np.uint16)
+
+        valida = nisar.mascara_valida(mascara, excepcion, pols=["HH", "HV"])
+
+        np.testing.assert_array_equal(valida, [[False]])
+
     def test_sin_miradas_no_hay_medicion(self):
         mascara = np.ones((2, 3), dtype=np.uint8)
         looks = np.array([[0.4, np.nan, 1.0], [3.0, 2.0, 0.9]], dtype=np.float32)

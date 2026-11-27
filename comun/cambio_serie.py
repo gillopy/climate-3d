@@ -38,6 +38,51 @@ def _corrimiento(delta: np.ndarray, valido: np.ndarray) -> float:
     return float(np.median(muestra))
 
 
+def referencias_estacionales(
+    fechas: list[str], tolerancia_dias: int = 60
+) -> list[int]:
+    """Índice de la referencia estacional de cada fecha (-1 si no hay partner).
+
+    Un cambio de cobertura no se puede separar de la fenología comparando junio
+    con octubre: el dosel chaqueño pierde biomasa en la seca y vuelve. La
+    referencia correcta es **el mismo mes de otro año**. Se busca, entre las
+    fechas anteriores, la de otro año con día del año más cercano (distancia
+    circular, así diciembre-enero también empareja) dentro de la tolerancia.
+
+    Devuelve -1 cuando no hay partner: la primera fecha de la serie todavía no
+    tiene un año anterior contra el cual medirse. Ojo, 0 es un índice válido
+    (la primera fecha puede ser el partner), por eso el centinela es -1.
+    """
+    import datetime as _dt
+
+    anios: list[int] = []
+    dias: list[int] = []
+    for texto in fechas:
+        try:
+            fecha = _dt.date.fromisoformat(str(texto)[:10])
+        except ValueError as exc:
+            raise ValueError(f"fecha inválida en la serie: {texto!r}") from exc
+        anios.append(fecha.year)
+        dias.append(fecha.timetuple().tm_yday)
+
+    salida = [-1] * len(fechas)
+    salida[0] = 0
+    for i in range(1, len(fechas)):
+        mejor, mejor_dist = None, None
+        for j in range(i):
+            if anios[j] == anios[i]:
+                continue
+            distancia = abs(dias[i] - dias[j])
+            distancia = min(distancia, 365 - distancia)
+            if distancia <= tolerancia_dias and (
+                mejor_dist is None or distancia <= mejor_dist
+            ):
+                mejor, mejor_dist = j, distancia
+        if mejor is not None:
+            salida[i] = mejor
+    return salida
+
+
 def heredar_fecha(
     mascara: np.ndarray, fecha: np.ndarray, pasadas: int = 6
 ) -> np.ndarray:
@@ -70,18 +115,23 @@ def heredar_fecha(
     return np.where(mascara, fecha, -1).astype(np.int8)
 
 
-def corrimientos(pila: np.ndarray, valido: np.ndarray) -> list[float]:
-    """Offsets globales en dB de cada fecha respecto de la primera.
+def corrimientos(
+    pila: np.ndarray, valido: np.ndarray, referencias: list[int] | None = None
+) -> list[float]:
+    """Offsets globales en dB de cada fecha respecto de su referencia.
 
     Transparencia para el JSON: si una fecha viene corrida 3 dB, el detector lo
-    resta y el usuario tiene que poder verlo.
+    resta y el usuario tiene que poder verlo. Con baseline estacional cada fecha
+    se mide contra su partner, no contra la primera.
     """
     pila = np.asarray(pila, dtype=np.float32)
     valido = np.asarray(valido, dtype=bool)
+    n = pila.shape[0]
+    refs = [0] * n if referencias is None else [int(r) for r in referencias]
     salida = [0.0]
-    for i in range(1, pila.shape[0]):
-        delta = pila[i] - pila[0]
-        comparable = valido[i] & valido[0] & np.isfinite(delta)
+    for i in range(1, n):
+        delta = pila[i] - pila[refs[i]]
+        comparable = valido[i] & valido[refs[i]] & np.isfinite(delta)
         salida.append(round(_corrimiento(delta, comparable), 2))
     return salida
 
@@ -92,6 +142,7 @@ def detectar(
     umbral: float,
     hv_min: float,
     corregir: bool = True,
+    referencias: list[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[int]]:
     """Máscara, índice de la fecha de cambio y píxeles por fecha.
 
@@ -99,6 +150,10 @@ def detectar(
     es -1 donde no se detectó cambio. ``por_fecha[i]`` cuenta los píxeles cuya
     primera detección ocurrió en la fecha ``i`` (la 0 nunca cambia: es la
     referencia).
+
+    ``referencias`` permite que cada fecha se mida contra su propia referencia
+    (por ejemplo el mismo mes del año anterior, ver
+    :func:`referencias_estacionales`). Por defecto todas apuntan a la 0.
 
     Con ``corregir=False`` no se resta el corrimiento global; sirve para probar
     la lógica de persistencia sobre escenas sintéticas uniformes, donde la
@@ -111,31 +166,41 @@ def detectar(
     n = pila.shape[0]
     if n < 2:
         raise ValueError("la serie necesita al menos 2 fechas")
+    refs = [0] * n if referencias is None else [int(r) for r in referencias]
+    if len(refs) != n or any(r < 0 or r >= n for r in refs):
+        raise ValueError("referencias inválidas para la serie")
 
     alto, ancho = pila.shape[1:]
     mascara = np.zeros((alto, ancho), dtype=bool)
     fecha = np.full((alto, ancho), -1, dtype=np.int8)
     por_fecha = [0] * n
 
-    base = pila[0]
     umbral = abs(float(umbral))
     hv_min = float(hv_min)
 
     deltas: list[np.ndarray] = []
     for i in range(n):
-        if i == 0:
+        if i == 0 or refs[i] == i:
             deltas.append(np.zeros((alto, ancho), dtype=np.float32))
             continue
+        base = pila[refs[i]]
         delta = pila[i] - base
-        comparable = valido[i] & valido[0] & np.isfinite(delta)
+        comparable = valido[i] & valido[refs[i]] & np.isfinite(delta)
         if corregir:
             delta = delta - _corrimiento(delta, comparable)
         deltas.append(delta.astype(np.float32))
 
     for i in range(1, n):
+        if refs[i] == i:
+            continue
+        base = pila[refs[i]]
+        # La puerta de bosque se evalúa sobre la REFERENCIA, no sobre la fecha de
+        # detección: el píxel que más perdió suele caer por debajo de `hv_min`
+        # justamente por el cambio, y con la puerta en `pila[i]` se perdía el
+        # caso más claro (desmonte fuerte).
         candidato = (
             valido[i]
-            & valido[0]
+            & valido[refs[i]]
             & np.isfinite(base)
             & np.isfinite(pila[i])
             & (base > hv_min)

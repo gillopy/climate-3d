@@ -121,24 +121,58 @@ def madurez(coleccion: str | Path) -> str:
     return "DESCONOCIDA"
 
 
+#: Bits de "enfocado" de `inputDataExceptionMask`, por polarización.
+BITS_FOCO = {
+    "HH": 256,
+    "HV": 512,
+    "VH": 1024,
+    "VV": 2048,
+    "LH": 4096,
+    "LV": 8192,
+    "RH": 16384,
+    "RV": 32768,
+}
+
+#: Bit de anomalía: sample slip de qFSP-H1.
+BIT_SAMPLE_SLIP = 2
+
+
 def mascara_valida(
     mascara: np.ndarray,
     excepcion: np.ndarray | None = None,
     looks: np.ndarray | None = None,
     looks_min: float = 0.0,
+    pols: list[str] | tuple[str, ...] | None = None,
 ) -> np.ndarray:
     """Validez de un recorte GCOV a partir de las capas de control.
 
     - `mask`: numero de subswath; 255 es relleno y 0 no es un subswath valido,
       asi que solo 1..254 cuenta (la descripcion del dataset lo dice).
-    - `inputDataExceptionMask`: 0 = sin anomalia; cualquier bit prendido es un
-      defecto de la muestra (por ejemplo, sample slip).
+    - `inputDataExceptionMask`: es un OR de bits, no un contador. El bit 2 es
+      sample slip (defecto) y los bits 256/512/1024/... son **indicadores de
+      foco**: encendidos significan datos completamente enfocados, o sea
+      buenos. Los productos viejos (P05023) solo traen 0/2; los nuevos
+      (P05036) traen 768 = HH+HV enfocados para casi todo el cuadro. Tratar
+      cualquier valor distinto de cero como defecto descartaba el 100 % de esas
+      escenas. Si `pols` viene, se exigen los bits de esas polarizaciones.
     - `numberOfLooks`: miradas promediadas por pixe. Bajo `looks_min` el valor es
       interpolacion, no medicion. NaN se descarta.
     """
     valida = (np.asarray(mascara) > 0) & (np.asarray(mascara) < 255)
     if excepcion is not None:
-        valida &= np.asarray(excepcion) == 0
+        excepcion = np.asarray(excepcion).astype(np.uint32, copy=False)
+        valida &= (excepcion & BIT_SAMPLE_SLIP) == 0
+        # El relleno es 65535 (todos los bits), que ya cae por sample slip; se
+        # deja explícito por si cambia el código del fill.
+        valida &= excepcion != np.uint32(65535)
+        bits = [BITS_FOCO[pol.upper()] for pol in (pols or []) if pol.upper() in BITS_FOCO]
+        if bits:
+            requerido = np.uint32(0)
+            for bit in bits:
+                requerido |= np.uint32(bit)
+            con_foco = excepcion >= np.uint32(256)
+            if bool(con_foco.any()):
+                valida &= (~con_foco) | ((excepcion & requerido) == requerido)
     if looks is not None:
         looks = np.asarray(looks, dtype=np.float32)
         with np.errstate(invalid="ignore"):
@@ -375,7 +409,7 @@ class Escena:
             if "numberOfLooks" in self.grupo
             else None
         )
-        validez = mascara_valida(mascara, excepcion, looks, looks_min)
+        validez = mascara_valida(mascara, excepcion, looks, looks_min, self.pols)
         datos = np.where(validez, datos, np.nan)
 
         xs = self.x[c0:c1:paso]
