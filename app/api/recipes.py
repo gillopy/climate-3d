@@ -2861,6 +2861,18 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                     *(["--guardia-hh", f"{guardia_hh:g}"] if guardia_hh > 0 else []),
                     *(["--detector", "ndvi", "--ml", "1"] if detector == "ndvi" else []),
                     *(["--mmu-ha", f"{mmu_ha:g}"] if mmu_ha > 0 else []),
+                    # Calidad: cortar si el par mezcla madurez de colección
+                    # (BETA/PROVISIONAL/VALIDATED); el salto puede ser del
+                    # reprocesamiento y no del terreno.
+                    *(["--exigir-madurez"] if _bool(params, "exigir_madurez") else []),
+                    # Agua permanente: opt-in. La hidrografía sale de
+                    # <datos>/agua (descargar/agua.py) o de --agua-ruta.
+                    *(["--agua"] if _bool(params, "agua") else []),
+                    *(
+                        ["--agua-ruta", str(params.get("agua_ruta"))]
+                        if _bool(params, "agua") and params.get("agua_ruta")
+                        else []
+                    ),
                     # La capa Catastro del visor activa los límites y el número de
                     # parcela del SNC sobre el mapa de pérdida.
                     *(["--catastro"] if params.get("catastro") else []),
@@ -2959,6 +2971,10 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
         ]
         if ids_fechas:
             args_serie += ["--fechas", ",".join(ids_fechas)]
+        if _bool(params, "agua"):
+            args_serie.append("--agua")
+            if params.get("agua_ruta"):
+                args_serie += ["--agua-ruta", str(params.get("agua_ruta"))]
         render = Step(
             kind="render",
             label=f"serie temporal track {track} frame {frame}",

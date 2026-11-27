@@ -237,6 +237,10 @@ export function NisarView() {
   // Color real del par: dos PNG (previo/posterior) con la escena óptica más
   // cercana a cada fecha. Apagado por defecto: nadie paga la descarga sin pedirlo.
   const [colorReal, setColorReal] = useState(inicial.colorReal ?? false);
+  // Agua permanente: descuenta la hidrografía de <datos>/agua antes de contar
+  // hectáreas. Sólo se ofrece si el backend ve una fuente configurada.
+  const [agua, setAgua] = useState(false);
+  const [exigirMadurez, setExigirMadurez] = useState(false);
   const [persistencia, setPersistencia] = useState("0");
   const [baseline, setBaseline] = useState("0");
   const [covMax, setCovMax] = useState("0.4");
@@ -1021,6 +1025,10 @@ export function NisarView() {
         // La capa de catastro del mapa manda sobre el render: si está activa, el
         // producto suma los límites y el número de cada parcela a la imagen.
         if (catastroActivo) params.catastro = true;
+        // Calidad y agua: la madurez mixta se puede cortar, y el agua
+        // permanente se descuenta sólo si el backend tiene hidrografía.
+        if (exigirMadurez) params.exigir_madurez = true;
+        if (agua) params.agua = true;
       } else {
         params.firms = firms;
       }
@@ -1052,6 +1060,7 @@ export function NisarView() {
           coleccion: escena.collection,
         }));
       if (elegidas.length > 0) params.escenas = JSON.stringify(elegidas);
+      if (agua) params.agua = true;
     } else if (producto === "geotiff") {
       params.pol = polFinal;
       params.modo_geo = modoGeo;
@@ -2045,6 +2054,33 @@ export function NisarView() {
                                 cada fecha, dos imágenes y ninguna delta
                               </span>
                             </label>
+                            <label className="nisar__ancho nisar__check">
+                              <input
+                                type="checkbox"
+                                checked={agua}
+                                disabled={!catalogo?.agua_fuente}
+                                onChange={(evento) => setAgua(evento.target.checked)}
+                              />
+                              <span>
+                                Descontar agua permanente ·{" "}
+                                {catalogo?.agua_fuente
+                                  ? `hidrografía ${catalogo.agua_fuente}`
+                                  : "falta la hidrografía: corré descargar/agua.py"}
+                              </span>
+                            </label>
+                            <label className="nisar__ancho nisar__check">
+                              <input
+                                type="checkbox"
+                                checked={exigirMadurez}
+                                onChange={(evento) =>
+                                  setExigirMadurez(evento.target.checked)
+                                }
+                              />
+                              <span>
+                                Exigir la misma madurez · corta el par si mezcla
+                                BETA, PROVISIONAL y VALIDATED
+                              </span>
+                            </label>
                             <label className="nisar__ancho">
                               Persistencia temporal
                               <select
@@ -2214,6 +2250,20 @@ export function NisarView() {
                           del cambio puede venir del procesamiento, no del terreno.
                         </p>
                       ) : null}
+                      <label className="nisar__ancho nisar__check">
+                        <input
+                          type="checkbox"
+                          checked={agua}
+                          disabled={!catalogo?.agua_fuente}
+                          onChange={(evento) => setAgua(evento.target.checked)}
+                        />
+                        <span>
+                          Descontar agua permanente ·{" "}
+                          {catalogo?.agua_fuente
+                            ? `hidrografía ${catalogo.agua_fuente}`
+                            : "falta la hidrografía: corré descargar/agua.py"}
+                        </span>
+                      </label>
                     </div>
                   ) : null}
 

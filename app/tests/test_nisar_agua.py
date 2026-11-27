@@ -74,30 +74,49 @@ class Rasterizado(unittest.TestCase):
 
 @unittest.skipIf(agua is None, "faltan shapely/pyproj")
 class Fuente(unittest.TestCase):
-    def test_geojson_propio_gana_a_natural_earth(self):
+    COLECCION = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [[0.15, 0.15], [0.45, 0.15], [0.45, 0.45], [0.15, 0.45],
+                         [0.15, 0.15]]
+                    ],
+                },
+            }
+        ],
+    }
+
+    def _grilla(self):
         xs = np.round(np.arange(0.0, 1.0, 0.1), 3)
         ys = np.round(np.arange(0.9, -0.1, -0.1), 3)
-        coleccion = {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "properties": {},
-                    "geometry": {
-                        "type": "Polygon",
-                        "coordinates": [
-                            [[0.15, 0.15], [0.45, 0.15], [0.45, 0.45], [0.15, 0.45],
-                             [0.15, 0.15]]
-                        ],
-                    },
-                }
-            ],
-        }
+        return xs, ys
+
+    def _con_raiz(self, raiz: Path):
+        """Parchea la raíz de datos para no depender de la carpeta real."""
+
+        class _Contexto:
+            def __enter__(self_inner):
+                self_inner.original = agua._raiz_datos
+                agua._raiz_datos = lambda: raiz
+                return self_inner
+
+            def __exit__(self_inner, *_):
+                agua._raiz_datos = self_inner.original
+
+        return _Contexto()
+
+    def test_geojson_propio_gana_a_natural_earth(self):
+        xs, ys = self._grilla()
         with tempfile.TemporaryDirectory() as carpeta:
             ruta = Path(carpeta) / "agua.geojson"
-            ruta.write_text(json.dumps(coleccion), encoding="utf-8")
-
-            tapada, info = agua.permanente(xs, ys, 4326, 0.1, ruta)
+            ruta.write_text(json.dumps(self.COLECCION), encoding="utf-8")
+            with self._con_raiz(Path(carpeta)):
+                tapada, info = agua.permanente(xs, ys, 4326, 0.1, ruta)
 
         self.assertIsNotNone(tapada)
         self.assertTrue(info["activa"])
@@ -108,7 +127,11 @@ class Fuente(unittest.TestCase):
         xs = np.linspace(0.0, 1.0, 5)
         ys = np.linspace(1.0, 0.0, 5)
 
-        tapada, info = agua.permanente(xs, ys, 4326, 0.1, "no-existe.geojson")
+        with tempfile.TemporaryDirectory() as carpeta:
+            with self._con_raiz(Path(carpeta)):
+                tapada, info = agua.permanente(
+                    xs, ys, 4326, 0.1, "no-existe.geojson"
+                )
 
         self.assertIsNone(tapada)
         self.assertFalse(info["activa"])
@@ -118,11 +141,30 @@ class Fuente(unittest.TestCase):
         xs = np.linspace(0.0, 1.0, 5)
         ys = np.linspace(1.0, 0.0, 5)
 
-        tapada, info = agua.permanente(xs, ys, 4326, 0.1)
+        with tempfile.TemporaryDirectory() as carpeta:
+            with self._con_raiz(Path(carpeta)):
+                tapada, info = agua.permanente(xs, ys, 4326, 0.1)
 
         self.assertIsNone(tapada)
         self.assertFalse(info["activa"])
         self.assertIn("sin fuente de agua", info["motivo"])
+
+    def test_la_carpeta_de_datos_se_usa_sola(self):
+        xs, ys = self._grilla()
+        with tempfile.TemporaryDirectory() as carpeta:
+            agua_dir = Path(carpeta) / "agua"
+            agua_dir.mkdir()
+            (agua_dir / "lagos.geojson").write_text(
+                json.dumps(self.COLECCION), encoding="utf-8"
+            )
+            with self._con_raiz(Path(carpeta)):
+                tapada, info = agua.permanente(xs, ys, 4326, 0.1)
+                etiqueta = agua.fuente()
+
+        self.assertTrue(info["activa"])
+        self.assertEqual(info["fuente"], "archivo:agua")
+        self.assertEqual(etiqueta, "datos:agua")
+        self.assertEqual(int(tapada.sum()), 9)
 
 
 if __name__ == "__main__":

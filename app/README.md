@@ -831,11 +831,20 @@ El job `nisar_render` despacha por `producto`:
   BETA, PROVISIONAL o VALIDATED. Mezclar madureces puede inventar un cambio por
   reprocesamiento, así que el par lo avisa y `--exigir-madurez` lo corta; una
   serie mixta siempre corta.
-  Con **`--agua`** se descuenta el agua permanente antes de contar hectáreas
-  (`--agua-ruta` o `CLIMATE3D_AGUA` apuntando a HydroLAKES o a polígonos de JRC
-  Global Surface Water). Sin fuente configurada no se adivina: avisa y sigue.
-  `--agua-natural` usa Natural Earth 10m, que resultó demasiado grueso para
-  bosque y queda solo como demo.
+  Con **`--agua`** se descuenta el agua permanente antes de contar hectáreas.
+  La fuente se prepara una sola vez con `descargar/agua.py`: baja HydroLAKES
+  (lagos ≥ 10 ha) y HydroRIVERS (ríos, que se engordan en metros), y el mosaico
+  de estacionalidad de **JRC Global Surface Water** (meses con agua por píxel),
+  recortado a Paraguay en `<datos>/agua`. Con eso el detector la usa solo; un
+  `CLIMATE3D_AGUA` o `--agua-ruta` explícito manda. `--agua-natural` (Natural
+  Earth 10m) queda solo como demo: marcó el 95 % de un cuadro de bosque.
+  Medido en el Chaco (161/166, 06-25 → 10-11): el agua excluye 7,8 % del cuadro
+  y la pérdida baja de 4.915 a 4.207 ha, pero **no** limpia la vegetación
+  estacional, que no es agua para JRC.
+  En el visor, **Descontar agua permanente** aparece en Cambio y en Serie
+  temporal, y se habilita solo si el backend ve la hidrografía
+  (`agua_fuente` en `/api/nisar/catalog`). **Exigir la misma madurez** corta el
+  par si mezcla BETA, PROVISIONAL y VALIDATED.
   La **serie** (`--serie a.h5;b.h5;c.h5`, mínimo 3 fechas del mismo track/frame)
   usa la **primera fecha como referencia**, le resta a cada fecha posterior el
   corrimiento global (mediana del delta, igual que el par: la calibración y la

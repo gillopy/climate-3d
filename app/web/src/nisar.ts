@@ -23,6 +23,8 @@ export interface NisarCatalog {
   earthdata_configured: boolean;
   data_root: string;
   nisar_root: string;
+  /** Hidrografía de agua activa ('' si no hay ninguna). */
+  agua_fuente?: string;
 }
 
 export interface NisarImage {

@@ -103,6 +103,8 @@ class NisarCatalog(BaseModel):
     earthdata_configured: bool
     data_root: str
     nisar_root: str
+    #: Etiqueta de la hidrografía de agua activa ('' si no hay ninguna).
+    agua_fuente: str = ""
 
 
 class GranuleImage(BaseModel):
@@ -626,6 +628,19 @@ def _earthdata_configurada() -> bool:
     return False
 
 
+def _agua_fuente() -> str:
+    """Hidrografía de agua que ve el detector, o '' si no hay ninguna."""
+    try:
+        comun = RAIZ_REPO / "comun"
+        if str(comun) not in sys.path:
+            sys.path.insert(0, str(comun))
+        import agua as agua_mod  # import local: shapely solo si hay visor
+
+        return agua_mod.fuente()
+    except Exception:  # noqa: BLE001 - sin shapely/rutas el visor sigue sin agua
+        return ""
+
+
 # --- endpoints ----------------------------------------------------------
 @router.get("/catalog", response_model=NisarCatalog)
 def catalogo() -> NisarCatalog:
@@ -639,6 +654,7 @@ def catalogo() -> NisarCatalog:
         earthdata_configured=_earthdata_configurada(),
         data_root=str(_datos()),
         nisar_root=str(_raiz_nisar()),
+        agua_fuente=_agua_fuente(),
     )
 
 

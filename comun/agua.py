@@ -61,16 +61,63 @@ def _natural_earth() -> list:
     return geometrias
 
 
+def _raiz_datos() -> Path:  # pragma: no cover - los tests la parchean
+    """Raíz de datos del proyecto. Separada para poder aislar los tests."""
+    from rutas import raiz_datos
+
+    return raiz_datos()
+
+
+def por_defecto() -> Path | None:
+    """Carpeta con la hidrografía que prepara `descargar/agua.py`, si existe."""
+    try:
+        carpeta = _raiz_datos() / "agua"
+    except Exception:  # noqa: BLE001 - sin config de datos se sigue sin fuente
+        return None
+    if not carpeta.is_dir():
+        return None
+    for archivo in sorted(carpeta.iterdir()):
+        if archivo.suffix.lower() in (".geojson", ".json", ".shp", ".tif", ".tiff"):
+            return carpeta
+    return None
+
+
+def raster_por_defecto() -> Path | None:
+    """Raster de estacionalidad de JRC GSW, si `descargar/agua.py` lo dejó."""
+    try:
+        ruta = _raiz_datos() / "agua" / "estacionalidad.tif"
+    except Exception:  # noqa: BLE001
+        return None
+    return ruta if ruta.is_file() else None
+
+
+def fuente() -> str:
+    """Etiqueta de la fuente activa; cadena vacía si no hay ninguna.
+
+    La usa el visor para saber si puede ofrecer la máscara de agua.
+    """
+    elegida = str(os.environ.get("CLIMATE3D_AGUA") or "").strip()
+    if elegida:
+        return Path(elegida).name
+    carpeta = por_defecto()
+    return f"datos:{carpeta.name}" if carpeta is not None else ""
+
+
 def cargar(ruta: str | Path | None = None, natural: bool = False) -> tuple[list, str]:
     """Geometrías de agua en EPSG:4326 y etiqueta de la fuente.
 
-    Sin archivo configurado no se adivina: se levanta `RuntimeError`. Natural
-    Earth 10m solo se usa si el llamador lo pide explícitamente, porque su
-    hidrografía es demasiado gruesa para enmascarar un cuadro de bosque.
+    Sin archivo configurado se usa la hidrografía preparada en `<datos>/agua`.
+    Si tampoco existe se levanta `RuntimeError`: no se adivina. Natural Earth
+    10m solo se usa si el llamador lo pide explícitamente, porque su hidrografía
+    es demasiado gruesa para enmascarar un cuadro de bosque.
     """
     if not DISPONIBLE:
         raise RuntimeError("faltan shapely/pyproj")
     elegida = str(ruta or os.environ.get("CLIMATE3D_AGUA") or "").strip()
+    if not elegida:
+        carpeta = por_defecto()
+        if carpeta is not None:
+            elegida = str(carpeta)
     if elegida:
         camino = Path(elegida)
         if camino.is_dir():
@@ -78,13 +125,15 @@ def cargar(ruta: str | Path | None = None, natural: bool = False) -> tuple[list,
             for archivo in sorted(camino.iterdir()):
                 if archivo.suffix.lower() in (".geojson", ".json", ".shp"):
                     geometrias.extend(_leer_archivo(archivo))
+            if not geometrias:
+                raise RuntimeError(f"{camino.name} no tiene hidrografía vectorial")
             return geometrias, f"archivo:{camino.name}"
         return _leer_archivo(camino), f"archivo:{camino.name}"
     if natural:
         return _natural_earth(), "natural-earth-10m"
     raise RuntimeError(
-        "sin fuente de agua: apuntá CLIMATE3D_AGUA/--agua-ruta a HydroLAKES "
-        "o a polígonos de JRC Global Surface Water"
+        "sin fuente de agua: corré descargar/agua.py una vez, o apuntá "
+        "CLIMATE3D_AGUA/--agua-ruta a HydroLAKES o a JRC Global Surface Water"
     )
 
 
@@ -212,6 +261,45 @@ def _dilatar(mascara: np.ndarray, pasos: int) -> np.ndarray:
     return salida
 
 
+def mascara_raster(
+    ruta: str | Path,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    epsg: int,
+    meses: float = 1.0,
+) -> np.ndarray:
+    """Agua vista por JRC GSW proyectada sobre la grilla del recorte.
+
+    `estacionalidad.tif` trae los meses con agua de cada píxel (0 = nunca). Se
+    reproyecta con vecino más cercano porque es una etiqueta, no una medida.
+    """
+    import rasterio
+    from affine import Affine
+    from rasterio.warp import Resampling, reproject
+
+    alto, ancho = len(ys), len(xs)
+    salida = np.zeros((alto, ancho), dtype=np.uint8)
+    if ancho == 0 or alto == 0:
+        return salida.astype(bool)
+    mpp_x = abs(float(xs[-1] - xs[0])) / max(1, ancho - 1)
+    mpp_y = abs(float(ys[0] - ys[-1])) / max(1, alto - 1)
+    transform = Affine.translation(
+        float(xs[0]) - mpp_x / 2.0, float(ys[0]) + mpp_y / 2.0
+    ) @ Affine.scale(mpp_x, -mpp_y)
+    with rasterio.open(ruta) as fuente:
+        # Ojo: pasar `src_nodata` acá descoloca el warper de GDAL sobre uint8
+        # (marcaba el 100 % del cuadro como agua). El 255 se filtra después.
+        reproject(
+            source=rasterio.band(fuente, 1),
+            destination=salida,
+            dst_transform=transform,
+            dst_crs=f"EPSG:{epsg}",
+            resampling=Resampling.nearest,
+            dst_nodata=255,
+        )
+    return (salida >= max(1.0, float(meses))) & (salida != 255)
+
+
 def permanente(
     xs: np.ndarray,
     ys: np.ndarray,
@@ -219,25 +307,53 @@ def permanente(
     metros_por_px: float,
     ruta: str | Path | None = None,
     natural: bool = False,
+    meses: float = 1.0,
 ) -> tuple[np.ndarray | None, dict]:
-    """Máscara de agua lista para el detector, con metadatos o el motivo."""
+    """Máscara de agua lista para el detector, con metadatos o el motivo.
+
+    Combina las dos fuentes que hay en `<datos>/agua`: la hidrografía vectorial
+    (HydroLAKES/HydroRIVERS, o el archivo que pida el usuario) y el raster de
+    estacionalidad de JRC GSW. El vectorial trae lagos y ríos; el raster es el
+    único que separa un estero estacional de un lago, que es el falso positivo
+    real del detector en el Chaco.
+    """
+    alto, ancho = len(ys), len(xs)
+    salida = np.zeros((alto, ancho), dtype=bool)
+    info: dict = {
+        "activa": False,
+        "fuente": None,
+        "geometrias": 0,
+        "buffer_m": 0.0,
+        "motivo": "",
+        "partes": [],
+    }
+    motivos: list[str] = []
+
     try:
         geometrias, fuente = cargar(ruta, natural=natural)
         buffer = max(30.0, 2.0 * float(metros_por_px))
-        tapada = mascara(geometrias, xs, ys, epsg, metros_por_px, buffer)
-        return tapada, {
-            "activa": True,
-            "fuente": fuente,
-            "geometrias": len(geometrias),
-            "buffer_m": round(buffer, 1),
-            "motivo": "",
-        }
-    except Exception as exc:  # noqa: BLE001 - el agua no puede cortar el producto
-        print(f"aviso: sin mascara de agua ({type(exc).__name__}: {exc})")
-        return None, {
-            "activa": False,
-            "fuente": None,
-            "geometrias": 0,
-            "buffer_m": 0.0,
-            "motivo": f"{type(exc).__name__}: {exc}",
-        }
+        salida |= mascara(geometrias, xs, ys, epsg, metros_por_px, buffer)
+        info["fuente"] = fuente
+        info["geometrias"] = len(geometrias)
+        info["buffer_m"] = round(buffer, 1)
+        info["partes"].append(fuente)
+    except Exception as exc:  # noqa: BLE001 - una fuente no corta la otra
+        motivos.append(f"vector: {type(exc).__name__}: {exc}")
+
+    raster = raster_por_defecto()
+    if raster is not None:
+        try:
+            salida |= mascara_raster(raster, xs, ys, epsg, meses)
+            info["partes"].append(f"jrc:{raster.name}")
+        except Exception as exc:  # noqa: BLE001
+            motivos.append(f"jrc: {type(exc).__name__}: {exc}")
+
+    if info["partes"]:
+        info["activa"] = True
+        info["fuente"] = " + ".join(info["partes"])
+        return salida, info
+
+    motivo = "; ".join(motivos) or "sin fuente de agua configurada"
+    print(f"aviso: sin mascara de agua ({motivo})")
+    info["motivo"] = motivo
+    return None, info
