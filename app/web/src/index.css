@@ -2943,13 +2943,18 @@ input[type="range"]:disabled {
   cursor: pointer;
 }
 
-.nisar__tool:hover {
+.nisar__tool:hover:not(:disabled) {
   background: var(--obsidian);
   color: var(--mist);
 }
 
+.nisar__tool:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
 .nisar__tool--on,
-.nisar__tool--on:hover {
+.nisar__tool--on:hover:not(:disabled) {
   background: rgba(245, 165, 36, 0.16);
   color: #ffc35c;
 }
@@ -3099,23 +3104,74 @@ input[type="range"]:disabled {
   grid-column: 1 / -1;
 }
 
-/* Check de color real: mismo bloque que un filtro, pero en una linea legible. */
-.nisar__filtros label.nisar__check {
-  flex-direction: row;
-  align-items: center;
+/* Fila de check con etiqueta corta y ayuda: sirve dentro y fuera de los filtros.
+   El prefijo de .nisar__filtros gana especificidad sobre la etiqueta generica. */
+.nisar__check-item,
+.nisar__filtros label.nisar__check-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--void);
+  color: var(--mist);
   font-family: var(--sans);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
-  color: var(--mist);
   cursor: pointer;
 }
 
-.nisar__filtros label.nisar__check input {
-  margin: 0;
-  flex: none;
+.nisar__check-item:hover {
+  border-color: var(--line-strong);
+  background: var(--obsidian);
+}
+
+.nisar__check-item:has(input:focus-visible) {
+  border-color: var(--iris-line);
+  outline: 1px solid var(--iris-line);
+  outline-offset: 1px;
+}
+
+/* El tilde queda sobre la primera linea del texto, no centrado. */
+.nisar__check-item input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 1px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--iris);
+  cursor: pointer;
+}
+
+.nisar__check-item:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.nisar__check-txt {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nisar__check-lbl {
+  color: var(--paper);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.nisar__check-help {
+  color: var(--ash);
+  font-size: 10.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .nisar__filtros .btn {
@@ -4742,6 +4798,74 @@ form,
   backdrop-filter: blur(8px);
 }
 
+/* Las dos cajas de capas quedan apiladas y alineadas a la derecha. */
+.nisar__capas-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+/* Caja secundaria: capas del mapa (ambientales y catastro). */
+.nisar__capas--capas {
+  border-color: var(--line);
+  background: rgba(12, 13, 15, 0.88);
+}
+
+/* Nombres y bordes van en su propia fila, fuera del grupo de botones. */
+.nisar__capas-checks {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+}
+
+.nisar__capa-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--r-xs);
+  color: var(--fog);
+  font-family: var(--narrow);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.nisar__capa-check:hover {
+  background: var(--obsidian);
+  color: var(--paper);
+}
+
+.nisar__capa-check input[type="checkbox"] {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  accent-color: var(--iris-hi);
+  cursor: inherit;
+}
+
+.nisar__capa-check:has(input:disabled) {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.nisar__capa-check:has(input:disabled):hover {
+  background: transparent;
+  color: var(--fog);
+}
+
 .nisar__capa-btn {
   height: 26px;
   padding: 0 9px;
@@ -5243,6 +5367,50 @@ form,
   gap: 6px;
 }
 
+/* Minimo de perdida por parcela (hectareas) para el render con catastro. */
+.catastro__minimo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.catastro__minimo label {
+  font-family: var(--narrow);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ash);
+}
+
+.catastro__minimo input {
+  width: 74px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--obsidian);
+  color: var(--paper);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.catastro__minimo input:focus-visible {
+  border-color: var(--iris-line);
+  outline: none;
+}
+
+.catastro__minimo input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.catastro__minimo span {
+  color: var(--fog);
+  font-size: 10px;
+}
+
 .catastro__resumen {
   margin: 2px 0 0;
   color: var(--mist);
@@ -5359,6 +5527,7 @@ form,
 .nisar__roi-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

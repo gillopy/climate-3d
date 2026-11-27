@@ -191,15 +191,26 @@ export function nodoParcela(props: ParcelaProps, conCopia: boolean): HTMLElement
   return nodo;
 }
 
+/** Umbral de perdida por parcela que viaja al render con catastro, en hectareas. */
+export interface UmbralPerdida {
+  activo: boolean;
+  minHa: string;
+}
+
 export function CatastroPanel({
   mapa,
   caja,
   alCambiarActivo,
+  umbralPerdida,
+  alCambiarUmbralPerdida,
 }: {
   mapa: L.Map | null;
   caja: Caja | null;
   /** Avisa al visor si la capa está encendida: el render la usa como parámetro. */
   alCambiarActivo?: (activo: boolean) => void;
+  /** Filtro de parcelas con poca perdida en el render. */
+  umbralPerdida: UmbralPerdida;
+  alCambiarUmbralPerdida?: (valor: UmbralPerdida) => void;
 }) {
   const raizRef = useRef<HTMLDivElement | null>(null);
   const grupoRef = useRef<L.GeoJSON | null>(null);
@@ -700,6 +711,53 @@ export function CatastroPanel({
                     }
                   />
                   <span>{Math.round(opacidad * 100)}%</span>
+                </div>
+              </div>
+
+              <div className="catastro__bloque">
+                <span className="capas-amb__eyebrow">Render NISAR</span>
+                <p className="catastro__nota">
+                  Con el catastro encendido, el render dibuja las parcelas sobre la
+                  imagen. Este filtro descarta las que pierden menos superficie.
+                </p>
+                <label className="capas-amb__label catastro__toggle">
+                  <input
+                    type="checkbox"
+                    checked={umbralPerdida.activo}
+                    onChange={() =>
+                      alCambiarUmbralPerdida?.({
+                        activo: !umbralPerdida.activo,
+                        minHa: umbralPerdida.minHa,
+                      })
+                    }
+                  />
+                  <span className="capas-amb__texto">
+                    <span className="capas-amb__nombre">
+                      Solo parcelas con pérdida
+                    </span>
+                    <span className="catastro__nota">
+                      Descarta las parcelas que pierden menos que el mínimo.
+                    </span>
+                  </span>
+                </label>
+                <div className="catastro__minimo">
+                  <label htmlFor="catastro-min-ha">Mínimo</label>
+                  <input
+                    id="catastro-min-ha"
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    inputMode="decimal"
+                    value={umbralPerdida.minHa}
+                    disabled={!umbralPerdida.activo}
+                    onChange={(evento) =>
+                      alCambiarUmbralPerdida?.({
+                        activo: umbralPerdida.activo,
+                        minHa: evento.target.value,
+                      })
+                    }
+                  />
+                  <span>ha</span>
                 </div>
               </div>
 
