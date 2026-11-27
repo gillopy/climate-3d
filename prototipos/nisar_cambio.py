@@ -255,6 +255,76 @@ def _pasada_mas_completa(items, fecha):
     return min(grupos, key=clave)
 
 
+def _candidatos_opticos(
+    fecha,
+    proveedores,
+    buscar,
+    max_items: int,
+    solo: str | None = None,
+    pareja: str | None = None,
+) -> tuple[list[tuple], list[str]]:
+    """Proveedores que cubren la fecha, puntuados de mejor a peor.
+
+    Con `pareja`, el proveedor tiene que cubrir las DOS fechas: elegir por una
+    sola y forzar la otra deja el par mezclando sensores (30 m de HLS con 10 m
+    de Sentinel-2 corre el NDVI ~0,3 justo por el cambio de sensor). Por eso la
+    pareja descarta al que no la tiene y su cercania suma al puntaje: uno que la
+    cubre con una fecha malisima no le gana a uno parejo.
+
+    `buscar` es la busqueda memoizada por proveedor y fecha; devuelve
+    ``(candidatos, motivos)`` donde cada candidato es
+    ``(puntaje, nombre, modulo, kwargs, items)`` con los items de `fecha`.
+    """
+    fecha_texto = fecha.isoformat()
+    fecha_par = (
+        datetime.strptime(pareja[:10], "%Y-%m-%d").date() if pareja else None
+    )
+    motivos: list[str] = []
+    candidatos: list[tuple] = []
+    for nombre, modulo, sensor, mpp in proveedores:
+        if solo and nombre != solo:
+            continue
+        if not modulo.DISPONIBLE:
+            motivos.append(f"{nombre}: faltan dependencias")
+            continue
+        kwargs = {"sensor": sensor} if sensor else {}
+        # Margen de tiles: la caja cruza 4 y el limite por nubosidad puede
+        # traer escenas de otra fecha en lugar de la cuarta tile de la pasada.
+        maximo = max(int(max_items) * 2, 8)
+        try:
+            items = buscar(nombre, modulo, fecha, kwargs, maximo)
+        except Exception as exc:  # noqa: BLE001 - provider optional
+            motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+            continue
+        if not items:
+            motivos.append(f"sin {nombre} cerca de {fecha_texto}")
+            continue
+        # Una sola pasada: mezclar dias en la mediana cambia el NDVI.
+        items = _pasada_mas_completa(items, fecha)
+        cercano = optico.ordenar_por_cercania(items, fecha)[0]
+        # El compuesto usa varios items: la nubosidad que importa es la de la
+        # pasada completa, no la de una tile limpia.
+        nubes = _nubes_pasada(items)
+        puntaje = _puntaje(_dias_de(cercano, fecha), nubes, mpp)
+        if fecha_par is not None:
+            try:
+                items_par = buscar(nombre, modulo, fecha_par, kwargs, maximo)
+            except Exception as exc:  # noqa: BLE001 - provider optional
+                motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+                continue
+            if not items_par:
+                motivos.append(f"{nombre}: no cubre {pareja[:10]}")
+                continue
+            items_par = _pasada_mas_completa(items_par, fecha_par)
+            cercano_par = optico.ordenar_por_cercania(items_par, fecha_par)[0]
+            puntaje = _puntaje(_dias_de(cercano, fecha), nubes, mpp) + _puntaje(
+                _dias_de(cercano_par, fecha_par), _nubes_pasada(items_par), mpp
+            )
+        candidatos.append((puntaje, nombre, modulo, kwargs, items))
+    candidatos.sort(key=lambda c: c[0])
+    return candidatos, motivos
+
+
 def _px_compuesto(forma) -> int:
     """Ancho en px del compuesto ``comparar``: dos paneles mas la separacion."""
     ancho = int(forma[1])
@@ -813,7 +883,8 @@ def main() -> int:
         default="sentinel2",
         help=(
             "proveedor optico para NDVI y color real: Sentinel-2 (10 m), "
-            "hls (L30/S30), landsat (HLS L30) o auto (resolucion, nubes y fecha)"
+            "hls (L30/S30), landsat (HLS L30) o auto (resolucion, nubes y "
+            "fecha; exige cubrir las dos fechas del par)"
         ),
     )
     ap.add_argument(
@@ -1186,13 +1257,19 @@ def main() -> int:
         pre_bosque = valido & (db_base > float(args.hv_min))
         ndvi_pre = None
         ndvi_post = None
+        # Proveedor optico del "antes": el "despues" lo reusa para que el par no
+        # mezcle sensores. Queda vacio si no se compuso NDVI previo.
+        fuente_par = ""
         optico_meta: dict = {
             "disponible": False,
             "fuente": None,
             "proveedor_solicitado": args.optico,
             "motivo": "",
             "dndvi_umbral": float(args.dndvi),
+            "items_pre": [],
             "items_post": [],
+            # Se enciende si el "despues" cayo a otro proveedor que el "antes".
+            "proveedor_mixto": False,
         }
         modulo_grilla = hls if hls.DISPONIBLE else sentinel2
         transform, crs = modulo_grilla.grilla(xs, ys, rec_antes.epsg)
@@ -1253,42 +1330,29 @@ def main() -> int:
                 )
             return _busquedas[clave]
 
-        def _ndvi(fecha_texto: str) -> tuple[np.ndarray | None, list[dict], str]:
-            """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla."""
-            motivos = []
+        def _ndvi(
+            fecha_texto: str, solo: str | None = None, pareja: str | None = None
+        ) -> tuple[np.ndarray | None, list[dict], str]:
+            """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla.
+
+            `solo` fuerza un proveedor: el dNDVI compara dos fechas y un par
+            con Sentinel-2 a un lado y HLS al otro se corre ~0,3 de NDVI solo
+            por el cambio de sensor.
+
+            `pareja` exige que el proveedor cubra tambien esa fecha: elegir por
+            una sola y forzar la otra terminaba mezclando 30 m con 10 m. El
+            compuesto sigue saliendo de `fecha_texto`; la pareja solo filtra y
+            puntua.
+            """
             fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-            candidatos = []
-            for nombre, modulo, sensor, mpp in _proveedores_opticos():
-                if not modulo.DISPONIBLE:
-                    motivos.append(f"{nombre}: faltan dependencias")
-                    continue
-                kwargs = {"sensor": sensor} if sensor else {}
-                try:
-                    items = _buscar_items(
-                        nombre, modulo, fecha, kwargs, max(int(args.max_items) * 2, 8)
-                    )
-                except Exception as exc:  # noqa: BLE001 - provider optional
-                    motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
-                    continue
-                if not items:
-                    motivos.append(f"sin {nombre} cerca de {fecha_texto[:10]}")
-                    continue
-                # Una sola pasada: mezclar dias en la mediana cambia el NDVI.
-                items = _pasada_mas_completa(items, fecha)
-                cercano = optico.ordenar_por_cercania(items, fecha)[0]
-                # El compuesto usa varios items: la nubosidad que importa es la
-                # de la pasada completa, no la de una tile limpia.
-                nubes = _nubes_pasada(items)
-                candidatos.append(
-                    (
-                        _puntaje(_dias_de(cercano, fecha), nubes, mpp),
-                        nombre,
-                        modulo,
-                        kwargs,
-                        items,
-                    )
-                )
-            candidatos.sort(key=lambda c: c[0])
+            candidatos, motivos = _candidatos_opticos(
+                fecha,
+                _proveedores_opticos(),
+                _buscar_items,
+                args.max_items,
+                solo=solo,
+                pareja=pareja,
+            )
             for _, nombre, modulo, kwargs, items in candidatos:
                 try:
                     ndvi, usados = modulo.componer_ndvi(
@@ -1310,25 +1374,43 @@ def main() -> int:
                 return ndvi, usados, ""
             return None, [], "; ".join(motivos) or "sin proveedor óptico disponible"
 
-        def _indices(fecha_texto: str):
-            """NDVI, NDBI, NDWI y NBR compuestos; (None, [], motivo) si falla."""
+        def _indices(
+            fecha_texto: str, solo: str | None = None, pareja: str | None = None
+        ):
+            """NDVI, NDBI, NDWI y NBR compuestos; (None, [], motivo) si falla.
+
+            `solo` exige un proveedor, igual que `_ndvi`: si ese proveedor no
+            compone indices se devuelve el motivo y el panel decide. Hoy el
+            panel solo compone con Sentinel-2.
+
+            `pareja` aplica el mismo criterio que `_ndvi`: Sentinel-2 tiene que
+            cubrir tambien esa fecha, o el panel compararia dos sensores. Si el
+            par no tiene proveedor comun devuelve el motivo y el panel no se
+            dibuja; no se fuerza una cobertura que no existe.
+            """
+            if solo and solo != "sentinel2":
+                return None, [], f"{solo} no compone indices (el panel usa Sentinel-2)"
             if not sentinel2.DISPONIBLE:
                 return None, [], "faltan rasterio/pystac-client"
             try:
                 fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-                items = _buscar_items(
-                    "sentinel2",
-                    sentinel2,
+                # El panel es de Sentinel-2: el mismo criterio de cobertura del
+                # par, con un solo proveedor en la lista.
+                candidatos, motivos = _candidatos_opticos(
                     fecha,
-                    {},
-                    # Margen de tiles: la caja cruza 4 y el limite por nubosidad
-                    # puede traer escenas de otra fecha en lugar de la cuarta
-                    # tile de la pasada.
-                    max(int(args.max_items) * 2, 8),
+                    [("sentinel2", sentinel2, None, 10.0)],
+                    _buscar_items,
+                    args.max_items,
+                    pareja=pareja,
                 )
-                if not items:
-                    return None, [], f"sin Sentinel-2 cerca de {fecha_texto[:10]}"
-                items = _pasada_mas_completa(items, fecha)
+                if not candidatos:
+                    return (
+                        None,
+                        [],
+                        "; ".join(motivos)
+                        or f"sin Sentinel-2 cerca de {fecha_texto[:10]}",
+                    )
+                items = candidatos[0][4]
                 capas, usados = sentinel2.componer_indices(
                     items,
                     (oeste, sur, este, norte),
@@ -1345,8 +1427,19 @@ def main() -> int:
 
         if args.bosque == "ndvi" or args.verificar_s2:
             motivo = ""
-            ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha)
+            ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha, pareja=despues.fecha)
+            if ndvi_pre is None:
+                # Ningun proveedor cubre las dos fechas: el "antes" se compone
+                # igual, pero el par ya no puede salir de un solo sensor.
+                ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha)
+                if ndvi_pre is not None:
+                    print(
+                        "aviso: ningun proveedor optico cubre las dos fechas; "
+                        "el par mezcla fuentes y el dNDVI queda sesgado"
+                    )
+            fuente_par = optico_meta["fuente"] or ""
             bosque_meta["items"] = usados_pre
+            optico_meta["items_pre"] = usados_pre
             if args.bosque == "ndvi":
                 if ndvi_pre is not None:
                     pre_bosque = (
@@ -1501,7 +1594,20 @@ def main() -> int:
             if ndvi_pre is None or not np.isfinite(ndvi_pre).any():
                 optico_meta["motivo"] = optico_meta["motivo"] or "sin NDVI previo"
             else:
-                ndvi_post, usados_post, motivo = _ndvi(despues.fecha)
+                ndvi_post, usados_post, motivo = _ndvi(despues.fecha, solo=fuente_par)
+                if ndvi_post is None and fuente_par:
+                    # Mismo sensor en las dos fechas o nada: el desfase entre
+                    # proveedores (~0,3 de NDVI) se come el umbral del dNDVI.
+                    print(
+                        f"aviso: {fuente_par} no cubre la fecha posterior; "
+                        "el par mezcla proveedores opticos y el dNDVI queda sesgado"
+                    )
+                    ndvi_post, usados_post, motivo = _ndvi(despues.fecha)
+                    if ndvi_post is not None:
+                        # `fuente` sigue siendo la del "antes"; el JSON declara
+                        # que el par no salio de una sola.
+                        optico_meta["proveedor_mixto"] = True
+                        optico_meta["fuente"] = fuente_par
                 optico_meta["items_post"] = usados_post
                 if ndvi_post is not None:
                     # La confirmacion es la CAIDA de NDVI, no un NDVI absoluto:
@@ -1819,8 +1925,21 @@ def main() -> int:
         nivel, nivel_explicacion = nivel_evidencia(confirmado, persistente)
 
         if args.indices:
-            capas_antes, usados_a, motivo_a = _indices(antes.fecha)
-            capas_despues, usados_d, motivo_d = _indices(despues.fecha)
+            capas_antes, usados_a, motivo_a = _indices(
+                antes.fecha, pareja=despues.fecha
+            )
+            capas_despues, usados_d, motivo_d = _indices(
+                despues.fecha, solo=fuente_par
+            )
+            if capas_despues is None and fuente_par and fuente_par != "sentinel2":
+                # El panel solo compone Sentinel-2: si el par optico salio de
+                # otra fuente se cae a la del panel con aviso, en vez de dejar
+                # el panel sin la fecha posterior.
+                print(
+                    "aviso: el panel de indices es Sentinel-2 y el par optico "
+                    f"salio de {fuente_par}; el panel usa Sentinel-2 en las dos fechas"
+                )
+                capas_despues, usados_d, motivo_d = _indices(despues.fecha)
             if capas_antes is None or capas_despues is None:
                 print(
                     "aviso: sin panel de indices "

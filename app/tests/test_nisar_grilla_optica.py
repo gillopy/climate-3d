@@ -12,6 +12,7 @@ composicion con todas las tiles de la misma orbita.
 from __future__ import annotations
 
 import sys
+import types
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,7 @@ except ImportError:  # pragma: no cover - depende del venv de los scripts
 
 import nisar  # noqa: E402
 import nisar_cambio  # noqa: E402
+import optico  # noqa: E402
 
 if HAY_RASTERIO:
     import sentinel2
@@ -257,6 +259,114 @@ class PasadaMasCompleta(unittest.TestCase):
             )
 
 
+class CoberturaDelPar(unittest.TestCase):
+    """El proveedor se elige para el par: tiene que cubrir las dos fechas.
+
+    En la corrida 2026-06-25 -> 2026-11-16 el "antes" elegia HLS L30 (a 1 dia y
+    sin nubes) y el "despues" no tenia HLS: caia a Sentinel-2 y el par mezclaba
+    30 m con 10 m, que es justo lo que el cambio quiere evitar.
+    """
+
+    ANTES = datetime(2026, 6, 25).date()
+    ANTES_TXT = "2026-06-25"
+    DESPUES_TXT = "2026-11-16"
+
+    def _item(self, dia, nombre):
+        item = type("_Item", (), {})()
+        item.id = nombre
+        item.datetime = datetime.strptime(dia, "%Y-%m-%d").replace(hour=14)
+        item.properties = {"eo:cloud_cover": 0.0}
+        return item
+
+    def _proveedor(self, nombre, mpp, disponible=True):
+        return (nombre, types.SimpleNamespace(DISPONIBLE=disponible), None, mpp)
+
+    def _buscar(self, catalogo, llamadas):
+        """`buscar` falso: el catalogo dice que fechas cubre cada proveedor."""
+
+        def buscar(nombre, modulo, fecha, kwargs, maximo):
+            llamadas.append((nombre, fecha.isoformat()))
+            return list(catalogo.get((nombre, fecha.isoformat()), []))
+
+        return buscar
+
+    def test_el_que_no_cubre_la_pareja_se_descarta(self):
+        # HLS gana el "antes" por puntaje, pero no tiene escena del "despues".
+        catalogo = {
+            ("hls_l30", self.ANTES_TXT): [self._item(self.ANTES_TXT, "hls-antes")],
+            ("sentinel2", self.ANTES_TXT): [self._item("2026-06-30", "s2-antes")],
+            ("sentinel2", self.DESPUES_TXT): [self._item("2026-11-20", "s2-despues")],
+        }
+        candidatos, motivos = nisar_cambio._candidatos_opticos(
+            self.ANTES,
+            [self._proveedor("sentinel2", 10.0), self._proveedor("hls_l30", 30.0)],
+            self._buscar(catalogo, []),
+            8,
+            pareja=self.DESPUES_TXT,
+        )
+        self.assertEqual([c[1] for c in candidatos], ["sentinel2"])
+        self.assertIn("hls_l30: no cubre 2026-11-16", motivos)
+        # El compuesto sigue saliendo de la fecha pedida, no de la pareja.
+        self.assertEqual([i.id for i in candidatos[0][4]], ["s2-antes"])
+
+    def test_el_puntaje_suma_la_pareja(self):
+        # HLS esta a 0 dias del "antes" y a 60 del "despues"; S2 a 3 en las dos.
+        # Mirando solo el "antes", HLS gana; sumando la pareja, pierde.
+        catalogo = {
+            ("hls_l30", self.ANTES_TXT): [self._item(self.ANTES_TXT, "hls-antes")],
+            ("hls_l30", self.DESPUES_TXT): [self._item("2026-08-24", "hls-despues")],
+            ("sentinel2", self.ANTES_TXT): [self._item("2026-06-28", "s2-antes")],
+            ("sentinel2", self.DESPUES_TXT): [self._item("2026-11-19", "s2-despues")],
+        }
+        candidatos, _ = nisar_cambio._candidatos_opticos(
+            self.ANTES,
+            [self._proveedor("hls_l30", 30.0), self._proveedor("sentinel2", 10.0)],
+            self._buscar(catalogo, []),
+            8,
+            pareja=self.DESPUES_TXT,
+        )
+        self.assertEqual([c[1] for c in candidatos], ["sentinel2", "hls_l30"])
+        self.assertAlmostEqual(
+            candidatos[0][0],
+            nisar_cambio._puntaje(3, 0, 10) + nisar_cambio._puntaje(3, 0, 10),
+        )
+
+    def test_sin_pareja_consulta_una_sola_fecha_y_respeta_el_puntaje(self):
+        # Comportamiento anterior: el proveedor se elige solo por la fecha pedida.
+        catalogo = {
+            ("hls_l30", self.ANTES_TXT): [self._item(self.ANTES_TXT, "hls-antes")],
+            ("sentinel2", self.ANTES_TXT): [self._item("2026-06-28", "s2-antes")],
+            ("sentinel2", self.DESPUES_TXT): [self._item("2026-11-19", "s2-despues")],
+        }
+        llamadas = []
+        candidatos, motivos = nisar_cambio._candidatos_opticos(
+            self.ANTES,
+            [self._proveedor("hls_l30", 30.0), self._proveedor("sentinel2", 10.0)],
+            self._buscar(catalogo, llamadas),
+            8,
+        )
+        self.assertEqual([c[1] for c in candidatos], ["hls_l30", "sentinel2"])
+        self.assertEqual(
+            sorted(llamadas),
+            [("hls_l30", self.ANTES_TXT), ("sentinel2", self.ANTES_TXT)],
+        )
+        self.assertEqual(motivos, [])
+
+    def test_reporta_dependencias_y_fechas_sin_items(self):
+        # Los motivos que ya se imprimian siguen igual al extraer la seleccion.
+        candidatos, motivos = nisar_cambio._candidatos_opticos(
+            self.ANTES,
+            [self._proveedor("sentinel2", 10.0, disponible=False), self._proveedor("hls_l30", 30.0)],
+            self._buscar({}, []),
+            8,
+        )
+        self.assertEqual(candidatos, [])
+        self.assertEqual(
+            motivos,
+            ["sentinel2: faltan dependencias", "sin hls_l30 cerca de 2026-06-25"],
+        )
+
+
 @unittest.skipUnless(HAY_RASTERIO, "faltan rasterio/pystac-client")
 class CacheVersionada(unittest.TestCase):
     """El arreglo de ventana cambio los pixeles: la cache vieja no se puede reusar."""
@@ -372,6 +482,40 @@ class UmbralCandidata(unittest.TestCase):
 
     def test_sin_perdida_optica_no_es_candidata(self):
         self.assertFalse(self._candidata(0.75, 0.4, perdida=False))
+
+
+@unittest.skipUnless(HAY_RASTERIO, "faltan rasterio/pystac-client")
+class OffsetReflectancia(unittest.TestCase):
+    """El DN de L2A 04.00+ lleva +1000: sin restarlo el NDVI se comprime a 0."""
+
+    def _item(self, properties):
+        return types.SimpleNamespace(properties=properties)
+
+    def test_baseline_04_lleva_offset(self):
+        item = self._item({"s2:processing_baseline": "04.00"})
+        self.assertEqual(sentinel2._offset_reflectancia(item), 1000.0)
+
+    def test_baseline_vieja_no_lleva_offset(self):
+        item = self._item({"s2:processing_baseline": "03.01"})
+        self.assertEqual(sentinel2._offset_reflectancia(item), 0.0)
+
+    def test_sin_baseline_asume_offset(self):
+        # Sin el campo no se puede afirmar que sea vieja: L2A actual publica
+        # 04.00, y asumir 0 dejaria la reflectancia corrida +0,1 sin aviso.
+        self.assertEqual(sentinel2._offset_reflectancia(self._item({})), 1000.0)
+
+    def test_el_ndvi_de_bosque_con_offset_da_lo_esperado(self):
+        # Par de bosque denso en la escala L2A: rojo 0,02 y NIR 0,30, o sea
+        # DN 1200 y 4000 con el offset de 1000. Sobre DN crudo el NDVI sale
+        # 0,538; restando el offset sale 0,875. Ese corrimiento es el que hacia
+        # que --ndvi-bosque 0.5 y --dndvi 0.2 no significaran lo que dice su ayuda.
+        rojo = np.array([[1200.0]], dtype=np.float32)
+        nir = np.array([[4000.0]], dtype=np.float32)
+        crudo = float(optico.ndvi(rojo, nir)[0, 0])
+        con_offset = float(optico.ndvi(rojo - 1000.0, nir - 1000.0)[0, 0])
+        self.assertAlmostEqual(crudo, 0.538, places=3)
+        self.assertAlmostEqual(con_offset, 0.875, places=3)
+        self.assertGreater(con_offset, crudo)
 
 
 if __name__ == "__main__":

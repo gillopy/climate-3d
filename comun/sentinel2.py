@@ -66,7 +66,15 @@ BANDAS_COLOR = ("B02", "B03", "B04", "SCL")
 #: v3: `_dentro` recorta la ventana a los limites de la tile. Un compuesto
 #: guardado antes del arreglo tiene la misma clave pero los pixeles corridos o
 #: estirados, asi que la version tiene que subir para no servirlo.
-CACHE_VERSION = 3
+#: v4: las bandas se leen con el offset aditivo de la baseline 04.00 restado. Un
+#: NDVI cacheado con DN crudo tiene la misma clave y esta comprimido hacia 0.
+CACHE_VERSION = 4
+
+#: Offset aditivo de la reflectancia L2A desde la linea de procesamiento 04.00.
+#: DN 0 corresponde a reflectancia -0.1; sin restarlo el NDVI se comprime hacia
+#: 0 y los umbrales del detector dejan de significar lo que dice su ayuda.
+BOA_ADD_OFFSET = 1000.0
+BASELINE_CON_OFFSET = 4.0
 
 
 def _ventana(src, bbox):
@@ -169,6 +177,22 @@ def _dentro(src, bbox):
     return dentro.round_offsets().round_lengths()
 
 
+def _offset_reflectancia(item) -> float:
+    """Offset aditivo de las bandas de reflectancia del item.
+
+    L2A desde la baseline 04.00 publica DN con +1000: la reflectancia es
+    (DN - 1000) / 10000. Sin `s2:processing_baseline` se asume el offset: todos
+    los L2A servidos hoy son 04.00+, y asumir 0 dejaria la reflectancia
+    corrida +0,1 sin aviso. Solo una baseline leida y anterior a 04.00 devuelve 0.
+    """
+    crudo = item.properties.get("s2:processing_baseline")
+    try:
+        baseline = float(str(crudo))
+    except (TypeError, ValueError):
+        return BOA_ADD_OFFSET
+    return BOA_ADD_OFFSET if baseline >= BASELINE_CON_OFFSET else 0.0
+
+
 def _leer_bandas(item, bbox, bandas, px):
     """Lee las bandas pedidas sobre `bbox`. Devuelve (dict, transform, crs, nubes).
 
@@ -229,6 +253,15 @@ def _leer_bandas(item, bbox, bandas, px):
                     out_shape=(alto, ancho),
                     resampling=remuestreo,
                 ).astype(np.float32)
+
+    # El DN de L2A desde la baseline 04.00 trae +1000 de offset: sin restarlo
+    # el NDVI (y cualquier indice) se calcula sobre una reflectancia corrida y
+    # se comprime hacia 0. SCL es categorico y no se toca nunca.
+    offset = _offset_reflectancia(item)
+    if offset:
+        for banda, arreglo in datos.items():
+            if banda != "SCL":
+                arreglo -= offset
 
     nubes = float(item.properties.get("eo:cloud_cover", 100.0))
     return datos, transform_origen, crs_origen, nubes
@@ -391,8 +424,9 @@ def _calcular_color(datos):
 
     La mediana entre items va sobre reflectancia cruda: el estirado a 8 bits
     se hace despues para que dos fechas comparables salgan con la misma escala.
-    L2A publica enteros escalados x10000; aca se pasan a 0..1 para que una fecha
-    Sentinel-2 y otra HLS (que ya viene en 0..1) se puedan escalar juntas.
+    Las bandas ya llegan de `_leer_bandas` con el offset de la baseline 04.00
+    restado, asi que la escala es (DN - 1000) / 10000 y el resultado queda en
+    0..1, en la misma unidad que HLS, que ya viene en 0..1.
     """
     valida = optico.mascara_scl(datos["SCL"])
     escala = 1.0 / 10000.0
