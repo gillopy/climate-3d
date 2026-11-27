@@ -1765,6 +1765,21 @@ def main() -> int:
             perdida = nisar.filtrar_mmu(perdida, minimo_px)
             candidato = nisar.filtrar_mmu(candidato, minimo_px)
             ganancia = nisar.filtrar_mmu(ganancia, minimo_px)
+        # Cobertura de cada escena: una subfranja del swath puede dejar una franja
+        # sin dato, y el visor la pinta negra como si fuera un error del render.
+        # No es un bug: P05023 y P05036 cubren subfranjas distintas.
+        cobertura_radar = {
+            "antes": round(float(np.isfinite(np.asarray(rec_antes.datos)).mean()), 3),
+            "despues": round(float(np.isfinite(np.asarray(rec_despues.datos)).mean()), 3),
+        }
+        for lado, valor in cobertura_radar.items():
+            if valor < 0.95:
+                print(
+                    f"aviso: el radar cubre {valor:.0%} de la caja en el {lado}; "
+                    "la franja sin dato queda negra (subfranja del swath). "
+                    "Probar otra adquisicion de la misma fecha."
+                )
+
         perdida_px = int(perdida.sum())
         candidato_px = int(candidato.sum())
         perdida_radar_ha = nisar.hectareas(int(perdida_radar.sum()), mpp_x, mpp_y)
@@ -1955,12 +1970,19 @@ def main() -> int:
         }[args.modo]
         if parcelas_dibujo:
             leyenda_modo += " · contorno = parcela del SNC (padrón/finca y pérdida)"
+        # Una subfranja del swath puede dejar la caja a medias: el pie lo dice
+        # para que la franja negra no se lea como un error del render.
+        cobertura_txt = "".join(
+            f" · cubre {valor:.0%} el {lado}"
+            for lado, valor in cobertura_radar.items()
+            if valor < 0.95
+        )
         lineas = [
             f"NISAR GCOV · cambio HV · {antes.fecha or antes.ruta.stem} -> "
             f"{despues.fecha or despues.ruta.stem}",
             f"perdida {perdida_ha:.0f} ha ({perdida_pct:.1f}%) · "
             f"dHV < -{umbral:g} dB · offset {offset_db:+.1f} dB · "
-            f"{mpp:.0f} m/px · ml {ml}{base_txt}",
+            f"{mpp:.0f} m/px · ml {ml}{base_txt}{cobertura_txt}",
             leyenda_modo,
         ]
         ancho, alto = nisar.guardar(
@@ -2046,6 +2068,7 @@ def main() -> int:
                 ),
             },
             "area_ha": round(area_ha, 1),
+            "cobertura_radar": cobertura_radar,
             "bosque_ha": round(bosque_ha, 1),
             "bosque": {
                 **bosque_meta,
