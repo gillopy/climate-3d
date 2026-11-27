@@ -228,10 +228,13 @@ function crearGrupo(
 export function CapasAmbientales({
   mapa,
   renderizar = true,
+  alCambiarRenderizar,
 }: {
   mapa: L.Map | null;
   /** Opt-in: sin esto no se dibuja ningun pane GeoJSON, aunque haya capas tildadas. */
   renderizar?: boolean;
+  /** Mueve el check "Dibujar en el mapa" que vive como primera fila del panel. */
+  alCambiarRenderizar?: (valor: boolean) => void;
 }) {
   const raizRef = useRef<HTMLDivElement | null>(null);
   const grupos = useRef(new Map<string, L.GeoJSON>());
@@ -579,6 +582,21 @@ export function CapasAmbientales({
               ×
             </button>
           </header>
+
+          {/* Ajuste de la capa, no una capa mas: va primero, dentro del panel. */}
+          <label className="capas-amb__dibujar">
+            <input
+              type="checkbox"
+              checked={renderizar}
+              onChange={(evento) => alCambiarRenderizar?.(evento.target.checked)}
+            />
+            <span className="capas-amb__dibujar-txt">
+              <span className="capas-amb__dibujar-lbl">Dibujar en el mapa</span>
+              <span className="capas-amb__dibujar-ayuda">
+                Apagado, las capas tildadas quedan sin dibujar.
+              </span>
+            </span>
+          </label>
 
           <p className="capas-amb__intro">
             Datos globales de conservación. Se consultan para el área visible al mover

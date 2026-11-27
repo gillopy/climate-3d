@@ -662,13 +662,15 @@ export function NisarView() {
       const puntos = granulo.footprint.map(
         ([lon, lat]) => [lat, lon] as L.LatLngTuple,
       );
+      // Solo contorno: el relleno tapaba la imagen satelital.
       const poligono = L.polygon(puntos, {
         interactive: !dibujando,
         color: activo ? COLOR_SEL : resaltado ? "#f0abfc" : COLOR,
-        weight: activo ? 2.6 : resaltado ? 2 : 1.3,
+        weight: activo ? 3 : resaltado ? 2 : 1.3,
         opacity: activo || resaltado ? 1 : 0.85,
-        fillColor: activo ? COLOR_SEL : COLOR,
-        fillOpacity: activo ? 0.22 : resaltado ? 0.14 : 0.06,
+        fill: true,
+        fillOpacity: 0,
+        className: "nisar__huella",
       });
       if (!dibujando) {
         poligono.on("click", () => elegirGranulo(granulo));
@@ -1348,9 +1350,9 @@ export function NisarView() {
             ) : null}
           </search>
 
-          {/* Dos cajas: mapa base arriba, capas del mapa abajo. */}
-          <div className="nisar__capas-col">
-            <div className="nisar__capas" role="group" aria-label="Mapa base">
+          {/* Una sola tira flotante: mapa base, toggles y paneles de capas. */}
+          <div className="nisar__capas" role="group" aria-label="Capas del mapa">
+            <div className="nisar__seg" role="group" aria-label="Mapa base">
               <button
                 type="button"
                 className={`nisar__capa-btn${capaBase === "satelite" ? " nisar__capa-btn--on" : ""}`}
@@ -1375,66 +1377,82 @@ export function NisarView() {
               >
                 OSM
               </button>
-              {/* Nombres y bordes no son capas base: van en su propia fila. */}
-              <div className="nisar__capas-checks">
-                <label
-                  className="nisar__capa-check"
-                  title={
-                    capaBase === "satelite"
-                      ? "Mostrar u ocultar nombres de ciudades y límites sobre el satélite"
-                      : "Solo sobre el mapa Satélite"
-                  }
-                >
-                  <input
-                    type="checkbox"
-                    checked={etiquetasMapa}
-                    disabled={capaBase !== "satelite"}
-                    onChange={(evento) => setEtiquetasMapa(evento.target.checked)}
-                  />
-                  Nombres
-                </label>
-                <label
-                  className="nisar__capa-check"
-                  title="Mostrar u ocultar el contorno del país"
-                >
-                  <input
-                    type="checkbox"
-                    checked={bordes}
-                    onChange={(evento) => setBordes(evento.target.checked)}
-                  />
-                  Bordes
-                </label>
-              </div>
             </div>
 
-            <div
-              className="nisar__capas nisar__capas--capas"
-              role="group"
-              aria-label="Capas del mapa"
+            <span className="nisar__capas-sep" aria-hidden="true" />
+
+            {/* Nombres y bordes: chips de toggle con el checkbox real oculto. */}
+            <label
+              className="nisar__chip"
+              title={
+                capaBase === "satelite"
+                  ? "Mostrar u ocultar nombres de ciudades y límites sobre el satélite"
+                  : "Solo sobre el mapa Satélite"
+              }
             >
-              <label
-                className="nisar__capa-check"
-                title="Dibujar en el mapa las capas ambientales tildadas"
-              >
-                <input
-                  type="checkbox"
-                  checked={ambientalesVisibles}
-                  onChange={(evento) => setAmbientalesVisibles(evento.target.checked)}
-                />
-                Sitios ambientales
-              </label>
-              <CapasAmbientales mapa={mapaVivo} renderizar={ambientalesVisibles} />
-              <CatastroPanel
-                mapa={mapaVivo}
-                caja={caja}
-                alCambiarActivo={setCatastroActivo}
-                umbralPerdida={{ activo: perdidaActiva, minHa: perdidaMinHa }}
-                alCambiarUmbralPerdida={(valor) => {
-                  setPerdidaActiva(valor.activo);
-                  setPerdidaMinHa(valor.minHa);
-                }}
+              <input
+                type="checkbox"
+                className="sr-only"
+                checked={etiquetasMapa}
+                disabled={capaBase !== "satelite"}
+                aria-label="Nombres de ciudades y límites"
+                onChange={(evento) => setEtiquetasMapa(evento.target.checked)}
               />
-            </div>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M4.3 11.2 8 4.4l3.7 6.8"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M5.8 9h4.4"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>Nombres</span>
+            </label>
+
+            <label className="nisar__chip" title="Mostrar u ocultar el contorno del país">
+              <input
+                type="checkbox"
+                className="sr-only"
+                checked={bordes}
+                aria-label="Contorno del país"
+                onChange={(evento) => setBordes(evento.target.checked)}
+              />
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M3.2 8.1 4.5 4.6 8.2 3.2l3.6 1.8.4 3.7-2 3.3-4.1.5-2.9-1.7Z"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeDasharray="2 2"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>Bordes</span>
+            </label>
+
+            <span className="nisar__capas-sep" aria-hidden="true" />
+
+            <CapasAmbientales
+              mapa={mapaVivo}
+              renderizar={ambientalesVisibles}
+              alCambiarRenderizar={setAmbientalesVisibles}
+            />
+            <CatastroPanel
+              mapa={mapaVivo}
+              caja={caja}
+              alCambiarActivo={setCatastroActivo}
+              umbralPerdida={{ activo: perdidaActiva, minHa: perdidaMinHa }}
+              alCambiarUmbralPerdida={(valor) => {
+                setPerdidaActiva(valor.activo);
+                setPerdidaMinHa(valor.minHa);
+              }}
+            />
           </div>
         </div>
 
@@ -2102,7 +2120,10 @@ export function NisarView() {
                               />
                               <span className="nisar__check-txt">
                                 <span className="nisar__check-lbl">Color real</span>
-                                <span className="nisar__check-help">
+                                <span
+                                  className="nisar__check-help"
+                                  title="Escena más cercana a cada fecha; dos imágenes y ninguna delta"
+                                >
                                   Escena más cercana a cada fecha; dos imágenes y
                                   ninguna delta
                                 </span>
@@ -2117,7 +2138,14 @@ export function NisarView() {
                               />
                               <span className="nisar__check-txt">
                                 <span className="nisar__check-lbl">Descontar agua</span>
-                                <span className="nisar__check-help">
+                                <span
+                                  className="nisar__check-help"
+                                  title={
+                                    catalogo?.agua_fuente
+                                      ? `Agua permanente · hidrografía ${catalogo.agua_fuente}`
+                                      : "Agua permanente · falta la hidrografía: corré descargar/agua.py"
+                                  }
+                                >
                                   Agua permanente ·{" "}
                                   {catalogo?.agua_fuente
                                     ? `hidrografía ${catalogo.agua_fuente}`
@@ -2137,7 +2165,10 @@ export function NisarView() {
                                 <span className="nisar__check-lbl">
                                   Exigir misma madurez
                                 </span>
-                                <span className="nisar__check-help">
+                                <span
+                                  className="nisar__check-help"
+                                  title="Corta el par si mezcla BETA, PROVISIONAL y VALIDATED"
+                                >
                                   Corta el par si mezcla BETA, PROVISIONAL y
                                   VALIDATED
                                 </span>
@@ -2321,7 +2352,14 @@ export function NisarView() {
                         />
                         <span className="nisar__check-txt">
                           <span className="nisar__check-lbl">Descontar agua</span>
-                          <span className="nisar__check-help">
+                          <span
+                            className="nisar__check-help"
+                            title={
+                              catalogo?.agua_fuente
+                                ? `Agua permanente · hidrografía ${catalogo.agua_fuente}`
+                                : "Agua permanente · falta la hidrografía: corré descargar/agua.py"
+                            }
+                          >
                             Agua permanente ·{" "}
                             {catalogo?.agua_fuente
                               ? `hidrografía ${catalogo.agua_fuente}`
