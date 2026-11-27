@@ -204,6 +204,46 @@ fijo la misma corrida sigue dando 134 ha (regresión clavada). **Lectura:**
 cambio real, y la curva (`curva_umbral` en `metricas.json`, `curva.png`) queda
 para leerla antes de elegir a mano.
 
+## Curva de umbral y sensibilidad a la ventana óptica (2026-11)
+
+La misma caja chica del Este y el mismo par (2026-06-28 → 2026-08-27), con el
+código ya corregido (`inputDataExceptionMask` como bitmask), corridas con
+`--umbral auto`:
+
+| Ventanas ópticas | Referencia | Predicho | Precisión | Recall | F1 | Sesgo |
+|---|---:|---:|---:|---:|---:|---:|
+| jun 20–jul 5 / ago 20–sep 5 | 401 ha | 4.730 ha | 0,02 | 0,29 | 0,05 | +1079 % |
+| junio / octubre completos | 1.033 ha | 4.340 ha | 0,17 | 0,70 | 0,27 | +320 % |
+
+El área predicha casi no se mueve (4.730 vs 4.340 ha); **lo que cambia 4× es la
+referencia**. La precisión densa de este producto es, en buena medida, una
+propiedad de la ventana óptica elegida: hay que fijarla antes de comparar
+corridas.
+
+La curva de umbral es plana. Con las ventanas de junio/octubre:
+
+| Umbral | F1 denso | Precisión | Recall | Área predicha |
+|---:|---:|---:|---:|---:|
+| 0,5 dB | 0,261 | 0,158 | 0,749 | 4.132 ha |
+| 1 dB | 0,264 | 0,161 | 0,737 | 3.968 ha |
+| 2 dB | **0,268** | 0,166 | 0,696 | 3.621 ha |
+| 2,5 dB | 0,267 | 0,167 | 0,667 | 3.433 ha |
+| 3 dB | 0,263 | 0,167 | 0,622 | 3.210 ha |
+
+Entre 1 y 3 dB el F1 va de 0,264 a 0,263 y la precisión se queda en 0,16–0,17:
+**el umbral no es la palanca**. El `auto` elige 2 dB (el default del CLI); el
+visor usa 2,5 dB y está a 0,001 del óptimo, así que no se cambió.
+
+Con la ventana corta la curva también es plana (F1 0,045 → 0,033 entre 0,5 y
+4 dB) y el split espacial muestra dónde falla: oeste F1 0,42 (precisión 0,80),
+este F1 0,06 (precisión 0,04).
+
+**Lectura para el producto.** Para «zonas deforestadas» lo que sirve es la
+confirmación óptica (rojo = pérdida con NDVI caído, naranja = candidata), con
+persistencia temporal y baseline estacional. El mapa radar solo es screening:
+pinta 4× el área que la referencia marca como pérdida, y ningún umbral lo
+arregla.
+
 ## Límites
 
 - Referencia óptica, no campo; una cosecha o el agua también bajan el NDVI.
