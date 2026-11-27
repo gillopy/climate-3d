@@ -39,7 +39,7 @@ def _corrimiento(delta: np.ndarray, valido: np.ndarray) -> float:
 
 
 def referencias_estacionales(
-    fechas: list[str], tolerancia_dias: int = 60
+    fechas: list[str], tolerancia_dias: int = 30
 ) -> list[int]:
     """Índice de la referencia estacional de cada fecha (-1 si no hay partner).
 

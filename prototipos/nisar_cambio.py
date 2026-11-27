@@ -628,8 +628,8 @@ def main() -> int:
     ap.add_argument(
         "--estacional-dias",
         type=int,
-        default=60,
-        help="tolerancia en dias para emparejar la estacion (default 60)",
+        default=30,
+        help="tolerancia en dias para emparejar la estacion (default 30)",
     )
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=2400)

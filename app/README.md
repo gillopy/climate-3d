@@ -859,7 +859,7 @@ El job `nisar_render` despacha por `producto`:
   del modo par, y las hectáreas por fecha suman `perdida_ha` (`sin_fecha_ha`
   informa lo que la mayoría 3×3 dejó sin fecha, normalmente 0).
   Con **`--estacional`** cada fecha se mide contra **el mismo mes de otro año**
-  (`--estacional-dias`, default 60, con distancia circular para que
+  (`--estacional-dias`, default 30, con distancia circular para que
   diciembre–enero empareje) en vez de contra la primera fecha. Es la respuesta a
   la fenología: medido en el Chaco, el par mismo-mes (nov-2025 → nov-2026) da
   9.558 ha y el cruzado (jun-2026 → nov-2026) 33.316 ha. Las fechas sin partner
