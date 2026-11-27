@@ -1440,6 +1440,14 @@ def main() -> int:
                         x1=rec_antes.x1,
                         y0=rec_antes.y0,
                         y1=rec_antes.y1,
+                        # Sin pie: esta imagen se compara pixel a pixel con el
+                        # radar del mismo job y una banda al final le cambia el
+                        # alto (62 px) y la desalinea en el visor.
+                        pie=False,
+                        sello=(
+                            f"{lado['fuente']} "
+                            f"{str(lado['fecha'] or lado['fecha_granulo'])[:10]}"
+                        ),
                     )
                     lado["archivo"] = archivo.name
                     color_meta["disponible"] = True

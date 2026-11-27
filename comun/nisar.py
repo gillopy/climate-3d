@@ -971,6 +971,25 @@ def _dibujar_focos(
         )
 
 
+def _sello(img: Image.Image, texto: str) -> None:
+    """Texto compacto arriba a la izquierda, sin cambiar el tamano del PNG.
+
+    Es para las imagenes que se comparan pixel a pixel con otra (color real
+    contra el radar): el pie agregaria filas y romperia la correspondencia.
+    """
+    dibujo = ImageDraw.Draw(img, "RGBA")
+    fuente = _fuente(max(12, img.size[0] // 55))
+    caja = dibujo.textbbox((0, 0), texto, font=fuente)
+    ancho = caja[2] - caja[0]
+    alto = caja[3] - caja[1]
+    margen = max(4, img.size[0] // 200)
+    dibujo.rectangle(
+        [margen - 4, margen - 3, margen + ancho + 4, margen + alto + 3],
+        fill=(8, 9, 10, 190),
+    )
+    dibujo.text((margen, margen), texto, fill=(235, 238, 240, 255), font=fuente)
+
+
 def guardar(
     rgb: np.ndarray,
     salida: str | Path,
@@ -986,12 +1005,19 @@ def guardar(
     focos: list[tuple[float, float, tuple[int, int, int]]] | None = None,
     parcelas: list[dict] | None = None,
     panel: tuple[int, int] | None = None,
+    pie: bool = True,
+    sello: str | None = None,
 ) -> tuple[int, int]:
     """Guarda un RGB (h,w,3) con escala, borde opcional y pie. Devuelve (W,H).
 
     `parcelas` pinta el catastro encima (ver `dibujar_parcelas`). `panel` es
     ``(ancho_panel_nativo, separacion_nativa)`` para el compuesto ``comparar``:
     las parcelas van solo sobre el panel derecho.
+
+    `pie=False` evita agregar la banda de texto al final, que cambia el alto del
+    PNG y rompe la correspondencia pixel a pixel con otra imagen (color real
+    contra radar). `sello` deja la informacion compacta dentro de la imagen, sin
+    cambiar el tamano.
     """
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
@@ -1029,7 +1055,10 @@ def guardar(
             izquierda=izquierda,
             ancho_panel=ancho_panel,
         )
-    img = _pie(img, lineas)
+    if sello:
+        _sello(img, sello)
+    if pie:
+        img = _pie(img, lineas)
     img.save(salida, "PNG", optimize=True)
     return img.size
 
