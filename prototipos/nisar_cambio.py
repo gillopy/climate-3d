@@ -867,8 +867,8 @@ def main() -> int:
         type=int,
         default=4,
         help=(
-            "items maximos de Sentinel-2 (medido: 2 items dan 97.4%% de cobertura "
-            "y 8 dan 97.8%% por 65%% mas de tiempo)"
+            "items maximos por busqueda de Sentinel-2; color real e indices "
+            "piden un minimo de 8 porque la caja cruza varias tiles"
         ),
     )
     ap.add_argument("--rango", type=float, default=6.0, help="rango de la paleta de delta en dB")
@@ -1170,7 +1170,7 @@ def main() -> int:
             print(
                 f"aviso: --max-items {args.max_items} no alcanza para las 4-6 "
                 "tiles que puede cruzar la caja; color e indices piden un "
-                "minimo de 6 para no dejar huecos"
+                "minimo de 8 para no dejar huecos"
             )
 
         _busquedas: dict[tuple, list] = {}
@@ -1513,8 +1513,9 @@ def main() -> int:
                             kwargs,
                             # El color necesita TODAS las tiles de la pasada: la
                             # caja de 51 km cruza 4, y con 3 quedaba un
-                            # rectangulo negro en la esquina sin escena.
-                            max(int(args.max_items), 6),
+                            # rectangulo negro en la esquina sin escena. Mismo
+                            # piso que el NDVI y los indices.
+                            max(int(args.max_items) * 2, 8),
                             orden="cercania",
                         )
                     except Exception as exc:  # noqa: BLE001 - proveedor opcional

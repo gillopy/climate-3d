@@ -16,6 +16,8 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
+
 RAIZ = Path(__file__).resolve().parents[2]
 for candidato in (RAIZ, RAIZ / "comun", RAIZ / "prototipos"):
     if str(candidato) not in sys.path:
@@ -228,6 +230,24 @@ class PasadaMasCompleta(unittest.TestCase):
         otro_dia = self._item("2026-11-14", "PC", segundo=0)
         self.assertTrue(nisar_cambio._misma_pasada(a, b))
         self.assertFalse(nisar_cambio._misma_pasada(a, otro_dia))
+
+    def test_el_png_del_color_y_el_panel_salen_del_mismo_ancho(self):
+        # Contrato real: las dos funciones de guardado, con el mismo px, tienen
+        # que producir el mismo PNG. Si divergen, el barrido desalinea.
+        import tempfile
+
+        from PIL import Image
+
+        rgb = np.zeros((1209, 1293, 3), dtype=np.uint8)
+        px = nisar_cambio._px_panel(rgb.shape)
+        with tempfile.TemporaryDirectory() as carpeta:
+            panel = nisar_cambio._guardar_panel(Path(carpeta) / "panel.png", rgb, px)
+            ancho_color, alto_color = nisar.guardar(
+                rgb, Path(carpeta) / "color.png", ["linea"], 20.0, px, pie=False
+            )
+            with Image.open(panel) as imagen:
+                ancho_panel, alto_panel = imagen.size
+        self.assertEqual((ancho_panel, alto_panel), (ancho_color, alto_color))
 
     def test_px_panel_es_la_mitad_del_compuesto(self):
         for forma in ((1209, 1293), (2415, 2585), (400, 400)):
