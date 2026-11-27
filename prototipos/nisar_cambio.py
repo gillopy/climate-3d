@@ -1005,7 +1005,13 @@ def main() -> int:
                 "el salto puede ser de procesamiento, no del terreno"
             )
             if args.exigir_madurez:
-                raise SystemExit(aviso)
+                # El runner del visor solo muestra stdout: sin este print el job
+                # muere con "codigo 1" y sin motivo visible.
+                print(
+                    f"error: {aviso}. Desactiva el check «Exigir la misma madurez» "
+                    "o elegi dos fechas de la misma coleccion."
+                )
+                raise SystemExit(1)
             print(f"aviso: {aviso}")
 
         rec_antes = antes.recortar("HV", args.bbox, px, looks_min=looks_min)
