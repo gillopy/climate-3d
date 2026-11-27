@@ -2790,7 +2790,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 umbral = 2.0
             verificar = bool(params.get("verificar_s2"))
             optico = str(params.get("optico") or "sentinel2").lower()
-            if optico not in ("sentinel2", "hls", "auto"):
+            if optico not in ("sentinel2", "hls", "landsat", "auto"):
                 optico = "sentinel2"
             try:
                 # Confirmacion temporal con los .h5 que ya estan en disco: no
