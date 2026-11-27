@@ -50,6 +50,8 @@ class Recorte:
     paso: int
     filas: int
     columnas: int
+    validez: np.ndarray | None = None
+    looks_mediana: float = float("nan")
 
     @property
     def x0(self) -> float:
@@ -95,6 +97,53 @@ def fecha_orden(nombre: str) -> str:
     """``..._20261029T214921_...`` -> ``20261029T214921`` (para ordenar)."""
     encontrado = re.search(r"(\d{8})T(\d{6})", nombre)
     return "".join(encontrado.groups()) if encontrado else ""
+
+
+#: Niveles de madurez que publica la mision. El nombre de la coleccion BETA o
+#: PROVISIONAL lo dice; la VALIDATED no lleva etiqueta (`NISAR_L2_GCOV_V1`).
+MADURECES = ("BETA", "PROVISIONAL", "VALIDATED", "DESCONOCIDA")
+
+
+def madurez(coleccion: str | Path) -> str:
+    """Madurez de una coleccion NISAR, leida del nombre de la carpeta.
+
+    Mezclar madureces en un mismo par o serie puede producir un salto de
+    procesamiento que se ve igual que un cambio en el terreno: la guia de
+    usuario lo advierte y por eso el producto lo mide y lo informa.
+    """
+    nombre = str(coleccion).upper()
+    if "PROVISIONAL" in nombre:
+        return "PROVISIONAL"
+    if "BETA" in nombre:
+        return "BETA"
+    if re.search(r"_V\d+$", nombre):
+        return "VALIDATED"
+    return "DESCONOCIDA"
+
+
+def mascara_valida(
+    mascara: np.ndarray,
+    excepcion: np.ndarray | None = None,
+    looks: np.ndarray | None = None,
+    looks_min: float = 0.0,
+) -> np.ndarray:
+    """Validez de un recorte GCOV a partir de las capas de control.
+
+    - `mask`: numero de subswath; 255 es relleno y 0 no es un subswath valido,
+      asi que solo 1..254 cuenta (la descripcion del dataset lo dice).
+    - `inputDataExceptionMask`: 0 = sin anomalia; cualquier bit prendido es un
+      defecto de la muestra (por ejemplo, sample slip).
+    - `numberOfLooks`: miradas promediadas por pixe. Bajo `looks_min` el valor es
+      interpolacion, no medicion. NaN se descarta.
+    """
+    valida = (np.asarray(mascara) > 0) & (np.asarray(mascara) < 255)
+    if excepcion is not None:
+        valida &= np.asarray(excepcion) == 0
+    if looks is not None:
+        looks = np.asarray(looks, dtype=np.float32)
+        with np.errstate(invalid="ignore"):
+            valida &= np.isfinite(looks) & (looks >= float(looks_min))
+    return valida
 
 
 _PATRON_PAR = re.compile(r"_\d{3}_(\d{3})_([AD])_(\d{3})_")
@@ -249,11 +298,22 @@ class Escena:
         except (TypeError, ValueError):
             return None
 
+    @property
+    def madurez(self) -> str:
+        """Madurez de la coleccion (BETA / PROVISIONAL / VALIDATED)."""
+        return madurez(self.ruta.parent.name)
+
     def __enter__(self) -> "Escena":
         return self
 
     def __exit__(self, *_) -> None:
-        self._f.close()
+        self.cerrar()
+
+    def cerrar(self) -> None:
+        """Cierra el archivo; llamarlo dos veces no rompe nada."""
+        archivo = getattr(self, "_f", None)
+        if archivo is not None:
+            archivo.close()
 
     def capa(self, pol: str) -> h5py.Dataset:
         for nombre in CAPAS.get(pol, ()):
@@ -263,7 +323,7 @@ class Escena:
             f"La escena no tiene {pol}; tiene {', '.join(self.pols) or 'ninguna'}."
         )
 
-    def recortar(self, pol: str, bbox: str, px: int = 2400) -> Recorte:
+    def recortar(self, pol: str, bbox: str, px: int = 2400, looks_min: float = 0.0) -> Recorte:
         """Recorta `bbox` (lon/lat) en la grilla de la escena, con mascara."""
         oeste, sur, este, norte = caja(bbox)
         transformador = Transformer.from_crs("EPSG:4326", f"EPSG:{self.epsg}", always_xy=True)
@@ -299,12 +359,31 @@ class Escena:
         paso = max(1, int(math.ceil(max(alto, ancho) / tope)))
         datos = np.asarray(self.capa(pol)[r0:r1:paso, c0:c1:paso], dtype=np.float32)
 
-        if "mask" in self.grupo:
-            mascara = np.asarray(self.grupo["mask"][r0:r1:paso, c0:c1:paso])
-            datos = np.where((mascara > 0) & (mascara < 255), datos, np.nan)
+        ventana = (slice(r0, r1, paso), slice(c0, c1, paso))
+        mascara = (
+            np.asarray(self.grupo["mask"][ventana])
+            if "mask" in self.grupo
+            else np.ones(datos.shape, dtype=np.uint8)
+        )
+        excepcion = (
+            np.asarray(self.grupo["inputDataExceptionMask"][ventana])
+            if "inputDataExceptionMask" in self.grupo
+            else None
+        )
+        looks = (
+            np.asarray(self.grupo["numberOfLooks"][ventana], dtype=np.float32)
+            if "numberOfLooks" in self.grupo
+            else None
+        )
+        validez = mascara_valida(mascara, excepcion, looks, looks_min)
+        datos = np.where(validez, datos, np.nan)
 
         xs = self.x[c0:c1:paso]
         ys = self.y[r0:r1:paso]
+        looks_mediana = (
+            float(np.nanmedian(looks[validez])) if looks is not None and validez.any()
+            else float("nan")
+        )
         return Recorte(
             datos=datos,
             xs=xs,
@@ -314,6 +393,8 @@ class Escena:
             paso=paso,
             filas=int(datos.shape[0]),
             columnas=int(datos.shape[1]),
+            validez=validez,
+            looks_mediana=looks_mediana,
         )
 
 

@@ -73,6 +73,8 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 
 import nisar  # noqa: E402
+import agua  # noqa: E402
+import cambio_serie  # noqa: E402
 import hls  # noqa: E402
 import optico  # noqa: E402
 import sentinel2  # noqa: E402
@@ -399,10 +401,200 @@ def _guardar_mascara(
     }
 
 
+def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
+    """Cambio persistente sobre 3 o más fechas, con fecha de cambio.
+
+    Se apoya en la misma física del par (dB, umbral, bosque por HV), pero la
+    referencia es la mediana de todas las fechas anteriores y la caída tiene que
+    sostenerse. Eso separa desmonte de humedad y de rotación agrícola sin
+    etiquetas.
+    """
+    rutas = [
+        Path(parte.strip())
+        for parte in str(args.serie).replace(",", ";").split(";")
+        if parte.strip()
+    ]
+    if len(rutas) < 3:
+        raise SystemExit("La serie necesita al menos 3 fechas separadas por ';'.")
+    escenas = [nisar.Escena(ruta) for ruta in rutas]
+    try:
+        escenas.sort(key=lambda e: nisar.fecha_orden(e.ruta.stem))
+        claves = {(e.track, e.frame) for e in escenas}
+        if len(claves) != 1:
+            raise SystemExit(f"La serie mezcla track/frame: {sorted(claves)}.")
+        madureces = sorted({e.madurez for e in escenas})
+        if len(madureces) > 1:
+            raise SystemExit(
+                "La serie mezcla madurez (" + ", ".join(madureces) + "): el salto "
+                "puede ser de procesamiento, no del terreno."
+            )
+
+        recortes = [
+            escena.recortar("HV", args.bbox, px, looks_min=looks_min)
+            for escena in escenas
+        ]
+        if not all(nisar.compatibles(recortes[0], otro) for otro in recortes[1:]):
+            raise SystemExit("Las escenas de la serie no comparten grilla.")
+
+        mpp_x = recortes[0].metros_por_px
+        mpp_y = abs(float(recortes[0].ys[-1] - recortes[0].ys[0])) / max(
+            1, len(recortes[0].ys) - 1
+        )
+        ml = max(1, int(args.ml)) if args.ml > 0 else nisar.ventana_para(mpp_x, 50.0, 5)
+
+        potencias = []
+        xs = ys = None
+        for recorte in recortes:
+            datos, xs, ys = nisar.orientar(recorte)
+            if ml > 1:
+                datos = nisar.multilook(datos, ml)
+            potencias.append(datos)
+        db = np.stack([nisar.a_db(potencia) for potencia in potencias])
+        valido = np.stack([np.isfinite(capa) for capa in db])
+
+        agua_mascara, agua_meta = None, {"activa": False}
+        if args.agua or args.agua_natural:
+            agua_mascara, agua_meta = agua.permanente(
+                xs, ys, recortes[0].epsg, mpp_x, args.agua_ruta,
+                natural=args.agua_natural,
+            )
+            if agua_mascara is not None:
+                agua_meta["ha"] = round(
+                    nisar.hectareas(int(agua_mascara.sum()), mpp_x, mpp_y), 1
+                )
+                agua_meta["pct"] = round(100.0 * float(agua_mascara.mean()), 2)
+                print(
+                    f"agua permanente: {agua_meta['ha']:.0f} ha "
+                    f"({agua_meta['pct']:.1f}%) excluidas"
+                )
+
+        umbral = abs(float(args.umbral))
+        mascara, fecha, por_fecha = cambio_serie.detectar(
+            db, valido, umbral, float(args.hv_min)
+        )
+        # Coherencia espacial: el mismo 3x3 que el modo par, para que un píxel
+        # aislado de speckle no se convierta en "pérdida persistente".
+        if mascara.any():
+            mascara = nisar.mayoria3(mascara)
+            fecha = np.where(mascara, fecha, -1)
+            # Un píxel que gana por mayoría puede no tener fecha propia: hereda
+            # la del vecino más temprano para que el color no quede en blanco.
+            sin_fecha = mascara & (fecha < 0)
+            if sin_fecha.any():
+                alto, ancho = fecha.shape
+                relleno = np.pad(fecha, 1, constant_values=-1)
+                minimos = np.full(fecha.shape, 127, dtype=np.int16)
+                for dy in (0, 1, 2):
+                    for dx in (0, 1, 2):
+                        if dy == 1 and dx == 1:
+                            continue
+                        vecino = relleno[dy : dy + alto, dx : dx + ancho]
+                        minimos = np.where(
+                            (vecino >= 0) & (vecino < minimos), vecino, minimos
+                        )
+                fecha = np.where(sin_fecha & (minimos < 127), minimos, fecha).astype(
+                    np.int8
+                )
+            por_fecha = [
+                int((mascara & (fecha == indice)).sum())
+                for indice in range(len(escenas))
+            ]
+        if agua_mascara is not None:
+            en_agua = int((mascara & agua_mascara).sum())
+            if en_agua:
+                print(f"agua: {en_agua} px de la mascara caian en agua; se descartan")
+            mascara &= ~agua_mascara
+            fecha = np.where(mascara, fecha, -1)
+
+        vmin, vmax = nisar.limites(db[-1][np.isfinite(db[-1])])
+        fondo = nisar.paleta("gray", nisar.normalizar(db[-1], vmin, vmax))
+        rgb = np.where(np.isfinite(db[-1])[..., None], fondo, 0)
+        paleta_fecha = np.array(
+            [
+                [222, 138, 58],
+                [205, 35, 35],
+                [150, 45, 160],
+                [45, 95, 205],
+                [36, 178, 187],
+                [210, 200, 60],
+            ],
+            dtype=np.uint8,
+        )
+        for indice in range(1, len(escenas)):
+            rgb[mascara & (fecha == indice)] = paleta_fecha[
+                (indice - 1) % len(paleta_fecha)
+            ]
+
+        perdida_ha = nisar.hectareas(int(mascara.sum()), mpp_x, mpp_y)
+        lineas = [
+            f"NISAR GCOV · cambio por serie · {escenas[0].fecha[:10]} -> "
+            f"{escenas[-1].fecha[:10]}",
+            f"{len(escenas)} fechas · perdida {perdida_ha:.0f} ha · "
+            f"dHV < -{umbral:g} dB persistente · {mpp_x:.0f} m/px · ml {ml}",
+            "color = fecha de cambio · gris = HV de la ultima fecha",
+        ]
+        ancho, alto = nisar.guardar(
+            rgb,
+            salida,
+            lineas,
+            mpp_x,
+            px,
+            epsg=recortes[0].epsg,
+            x0=recortes[0].x0,
+            x1=recortes[0].x1,
+            y0=recortes[0].y0,
+            y1=recortes[0].y1,
+        )
+        meta = {
+            "producto": "serie_cambio",
+            "fechas": [escena.fecha for escena in escenas],
+            "escenas": [escena.ruta.stem for escena in escenas],
+            "track": escenas[0].track,
+            "frame": escenas[0].frame,
+            "madurez": {"fechas": madureces, "mixta": False},
+            "bbox": [float(v) for v in args.bbox.split(",")],
+            "px": [ancho, alto],
+            "epsg": recortes[0].epsg,
+            "mpp": round(mpp_x, 3),
+            "multilook": ml,
+            "umbral_db": umbral,
+            "hv_min_db": float(args.hv_min),
+            "looks_min": looks_min,
+            "looks_mediana": [round(float(r.looks_mediana), 2) for r in recortes],
+            "agua": agua_meta,
+            "perdida_ha": round(perdida_ha, 1),
+            "por_fecha": [
+                {
+                    "fecha": escenas[indice].fecha,
+                    "ha": round(
+                        nisar.hectareas(por_fecha[indice], mpp_x, mpp_y), 1
+                    ),
+                }
+                for indice in range(1, len(escenas))
+            ],
+            "evidencia": {
+                "nivel": "radar_candidate",
+                "explicacion": "persistencia temporal; no es verdad de campo",
+            },
+        }
+        nisar.guardar_json(salida, meta)
+        print(f"serie: {len(escenas)} fechas · perdida {perdida_ha:.0f} ha")
+        print(f"listo: {salida} ({ancho}x{alto} px)")
+        return 0
+    finally:
+        for escena in escenas:
+            escena.cerrar()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--antes", required=True)
-    ap.add_argument("--despues", required=True)
+    ap.add_argument("--antes", default=None)
+    ap.add_argument("--despues", default=None)
+    ap.add_argument(
+        "--serie",
+        default=None,
+        help="rutas .h5 separadas por ';' (minimo 3): detecta cambio persistente y fecha",
+    )
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=2400)
     ap.add_argument(
@@ -540,6 +732,32 @@ def main() -> int:
         ),
     )
     ap.add_argument("--rango", type=float, default=6.0, help="rango de la paleta de delta en dB")
+    ap.add_argument(
+        "--agua",
+        action="store_true",
+        help="enmascarar agua permanente (requiere --agua-ruta o CLIMATE3D_AGUA)",
+    )
+    ap.add_argument(
+        "--agua-natural",
+        action="store_true",
+        help="usar Natural Earth 10m como fuente de agua (grueso; solo demo)",
+    )
+    ap.add_argument(
+        "--agua-ruta",
+        default=None,
+        help="GeoJSON/Shapefile de agua; si falta, CLIMATE3D_AGUA o Natural Earth 10m",
+    )
+    ap.add_argument(
+        "--looks-min",
+        type=float,
+        default=1.0,
+        help="miradas minimas por pixel; por debajo el valor es interpolacion (0 apaga)",
+    )
+    ap.add_argument(
+        "--exigir-madurez",
+        action="store_true",
+        help="corta si las dos escenas vienen de madureces distintas",
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument(
         "--color-out",
@@ -557,7 +775,13 @@ def main() -> int:
     salida = Path(args.out)
     umbral = abs(float(args.umbral))
     rango = max(0.5, float(args.rango))
+    looks_min = max(0.0, float(args.looks_min))
     oeste, sur, este, norte = nisar.caja(args.bbox)
+
+    if args.serie:
+        return _serie_cambio(args, px, salida, looks_min)
+    if not (args.antes and args.despues):
+        raise SystemExit("Faltan --antes y --despues (o pasá --serie con 3+ fechas).")
 
     print(f"abriendo antes={Path(args.antes).name}")
     print(f"abriendo despues={Path(args.despues).name}")
@@ -582,8 +806,25 @@ def main() -> int:
                 f"{antes.track}/{antes.frame} vs {despues.track}/{despues.frame}."
             )
 
-        rec_antes = antes.recortar("HV", args.bbox, px)
-        rec_despues = despues.recortar("HV", args.bbox, px)
+        # Madurez del producto: mezclar BETA/PROVISIONAL/VALIDATED puede mostrar
+        # un salto que es de reprocesamiento y no del terreno. Se informa siempre
+        # y, con --exigir-madurez, se corta antes de fabricar una falsa perdida.
+        madurez_meta = {
+            "antes": antes.madurez,
+            "despues": despues.madurez,
+            "mixta": antes.madurez != despues.madurez,
+        }
+        if madurez_meta["mixta"]:
+            aviso = (
+                f"madurez mixta: {antes.madurez} vs {despues.madurez}; "
+                "el salto puede ser de procesamiento, no del terreno"
+            )
+            if args.exigir_madurez:
+                raise SystemExit(aviso)
+            print(f"aviso: {aviso}")
+
+        rec_antes = antes.recortar("HV", args.bbox, px, looks_min=looks_min)
+        rec_despues = despues.recortar("HV", args.bbox, px, looks_min=looks_min)
         if not nisar.compatibles(rec_antes, rec_despues):
             raise SystemExit(
                 "Las dos escenas no comparten grilla. Usa dos fechas del mismo "
@@ -602,6 +843,25 @@ def main() -> int:
             hv_despues = nisar.multilook(hv_despues, ml)
             print(f"multilook {ml}x{ml} en potencia (~{ml * mpp:.0f} m de pixel)")
 
+        # Agua permanente: un rio que baja de nivel no es dosel perdido. Es
+        # opt-in porque sin una hidrografia fina (HydroLAKES/JRC) enmascarar
+        # hace mas dano que bien.
+        agua_mascara, agua_meta = None, {"activa": False}
+        if args.agua or args.agua_natural:
+            agua_mascara, agua_meta = agua.permanente(
+                xs, ys, rec_antes.epsg, mpp, args.agua_ruta,
+                natural=args.agua_natural,
+            )
+            if agua_mascara is not None:
+                agua_meta["ha"] = round(
+                    nisar.hectareas(int(agua_mascara.sum()), mpp_x, mpp_y), 1
+                )
+                agua_meta["pct"] = round(100.0 * float(agua_mascara.mean()), 2)
+                print(
+                    f"agua permanente: {agua_meta['ha']:.0f} ha "
+                    f"({agua_meta['pct']:.1f}% del cuadro) excluidas"
+                )
+
         # El guard de inundacion necesita el par HH con el mismo tratamiento
         # que el HV: mismo recorte, mismo multilook, misma referencia temporal.
         db_hh_base = None
@@ -609,8 +869,8 @@ def main() -> int:
         delta_hh = None
         hh_para_pila = None
         if usa_hh:
-            rec_hh_antes = antes.recortar("HH", args.bbox, px)
-            rec_hh_despues = despues.recortar("HH", args.bbox, px)
+            rec_hh_antes = antes.recortar("HH", args.bbox, px, looks_min=looks_min)
+            rec_hh_despues = despues.recortar("HH", args.bbox, px, looks_min=looks_min)
             hh_antes, _, _ = nisar.orientar(rec_hh_antes)
             hh_despues, _, _ = nisar.orientar(rec_hh_despues)
             if ml > 1:
@@ -854,6 +1114,8 @@ def main() -> int:
         # inundacion, rotacion agricola) no gana el derecho a ser desmonte solo
         # porque la ultima escena lo pinta bajo. CoV NaN (sin dato) nunca excluye.
         perdida_cond = valido & pre_bosque & (delta < -umbral)
+        if agua_mascara is not None:
+            perdida_cond = perdida_cond & ~agua_mascara
 
         # Guard de inundacion (doble rebote): la caida de HV con SUBIDA de HH es
         # la firma del agua bajo el dosel, no un desmonte (el error #1 que el
@@ -1217,8 +1479,8 @@ def main() -> int:
             # bajo sus compuestos; nunca bloquea al guard radar.
             capas_post, _, motivo_ndwi = _indices(despues.fecha)
             if capas_post and "ndwi" in capas_post:
-                agua = np.isfinite(capas_post["ndwi"]) & (capas_post["ndwi"] > 0.0)
-                dentro = int((inundacion & agua).sum())
+                agua_ndwi = np.isfinite(capas_post["ndwi"]) & (capas_post["ndwi"] > 0.0)
+                dentro = int((inundacion & agua_ndwi).sum())
                 guardia_meta["ndwi_corrobora_pct"] = round(
                     100.0 * dentro / max(1, int(inundacion.sum())), 1
                 )
@@ -1505,6 +1767,13 @@ def main() -> int:
             "mpp": round(mpp, 3),
             "modo": args.modo,
             "indice": "dHV",
+            "madurez": madurez_meta,
+            "calidad": {
+                "looks_min": looks_min,
+                "looks_mediana_antes": round(float(rec_antes.looks_mediana), 2),
+                "looks_mediana_despues": round(float(rec_despues.looks_mediana), 2),
+            },
+            "agua": agua_meta,
             "umbral_db": umbral,
             "hv_min_db": float(args.hv_min),
             "multilook": ml,

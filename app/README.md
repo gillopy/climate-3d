@@ -824,6 +824,23 @@ El job `nisar_render` despacha por `producto`:
   el check activo y la confirmación apagada, el render sigue siendo solo radar
   más las dos imágenes de color. Si un lado no consigue escena, el log dice el
   motivo y sale el otro lado, sin cortar la corrida.
+  La **calidad del GCOV** se usa de verdad: `mask` (número de subswath),
+  `inputDataExceptionMask` (muestras defectuosas) y `numberOfLooks`
+  (`--looks-min`, default 1,0; por debajo el valor es interpolación). El JSON
+  informa la mediana de miradas por fecha y la **madurez** de la colección:
+  BETA, PROVISIONAL o VALIDATED. Mezclar madureces puede inventar un cambio por
+  reprocesamiento, así que el par lo avisa y `--exigir-madurez` lo corta; una
+  serie mixta siempre corta.
+  Con **`--agua`** se descuenta el agua permanente antes de contar hectáreas
+  (`--agua-ruta` o `CLIMATE3D_AGUA` apuntando a HydroLAKES o a polígonos de JRC
+  Global Surface Water). Sin fuente configurada no se adivina: avisa y sigue.
+  `--agua-natural` usa Natural Earth 10m, que resultó demasiado grueso para
+  bosque y queda solo como demo.
+  La **serie** (`--serie a.h5;b.h5;c.h5`, mínimo 3 fechas del mismo track/frame)
+  compara cada fecha contra la mediana de las anteriores, exige que la caída se
+  sostenga en todas las posteriores y escribe un PNG con el color por fecha de
+  cambio más `por_fecha` en el JSON. La coherencia espacial 3×3 es la misma del
+  modo par.
 - **Serie temporal** (`nisar_serie.py`): usa todas las fechas locales del mismo
   track/frame/colección (mínimo 2), arma la serie de HV/HH/RVI, el compuesto
   mediano y el mapa CUSUM con la fecha de cambio y hectáreas por fecha.
