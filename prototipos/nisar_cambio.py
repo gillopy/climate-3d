@@ -145,6 +145,11 @@ PESO_DIA = 1.0
 PESO_METRO = 0.12
 PESO_NUBE = 0.05
 
+#: Caida de NDVI que se exige a una candidata (sin senal de radar). La
+#: confirmacion se conforma con `--dndvi`; una candidata no tiene respaldo
+#: estructural, asi que sin una caida mayor solo pinta estacionalidad.
+DNDVI_CANDIDATA = 0.30
+
 
 def _dias_de(item, fecha) -> float:
     """Dias entre la escena y la fecha pedida; infinito si no declara fecha."""
@@ -190,6 +195,37 @@ def _nubes_pasada(items) -> float:
         for item in items
     ]
     return sum(valores) / max(1, len(valores))
+
+
+def _perdida_ndvi(ndvi_pre, ndvi_post, pre_bosque, ndvi_bosque: float, dndvi: float):
+    """Caida de NDVI que cuenta como perdida de bosque.
+
+    Exige que el pixel fuera bosque segun el radar (`pre_bosque`). El NDVI del
+    "antes" incluye cultivos verdes que en el "despues" estan cosechados: caen
+    igual que un desmonte. Sin esta puerta, el par enero/noviembre del Este
+    pintaba 50.911 ha de perdida optica; con ella quedan 4.199.
+    """
+    return (
+        np.isfinite(ndvi_pre)
+        & np.isfinite(ndvi_post)
+        & pre_bosque
+        & (ndvi_pre >= float(ndvi_bosque))
+        & ((ndvi_post - ndvi_pre) <= -float(dndvi))
+    )
+
+
+def _es_candidata(perdida_optica, corroborado_radar, ndvi_pre, ndvi_post, dndvi_candidata: float):
+    """Perdida optica sin radar que igual se pinta.
+
+    Una candidata no tiene respaldo estructural, asi que se le exige una caida
+    mayor que a la confirmacion: con el umbral de confirmacion pintaba 3.790 ha
+    de estacionalidad en el par enero/noviembre del Este.
+    """
+    return (
+        perdida_optica
+        & ~corroborado_radar
+        & ((ndvi_post - ndvi_pre) <= -float(dndvi_candidata))
+    )
 
 
 def _pasada_mas_completa(items, fecha):
@@ -848,6 +884,15 @@ def main() -> int:
         type=float,
         default=0.20,
         help="caida minima de NDVI para confirmar la perdida",
+    )
+    ap.add_argument(
+        "--dndvi-candidata",
+        type=float,
+        default=DNDVI_CANDIDATA,
+        help=(
+            "caida de NDVI que se exige a una candidata sin radar "
+            f"(default {DNDVI_CANDIDATA:g}; la confirmacion usa --dndvi)"
+        ),
     )
     ap.add_argument(
         "--mmu-ha",
@@ -1691,6 +1736,8 @@ def main() -> int:
         # el HV satura y diluye parches <1 ha, pero el NDVI los ve limpio; el
         # radar acompana donde su senal llega, a tolerancia de geolocalizacion
         # (dos sensores no coinciden pixel-exacto a 10 m).
+        # La caida optica tambien exige bosque radar (`pre_bosque`): donde el
+        # radar nunca vio bosque, una caida de NDVI es cosecha, no desmonte.
         detector_ndvi = args.detector == "ndvi" and optico_meta["disponible"]
         corroborado_radar = np.zeros(valido.shape, dtype=bool)
         perdida_optica = np.zeros(valido.shape, dtype=bool)
@@ -1704,10 +1751,13 @@ def main() -> int:
             )
         if detector_ndvi:
             perdida_optica = nisar.mayoria3(
-                np.isfinite(ndvi_pre)
-                & np.isfinite(ndvi_post)
-                & (ndvi_pre >= float(args.ndvi_bosque))
-                & ((ndvi_post - ndvi_pre) <= -float(args.dndvi))
+                _perdida_ndvi(
+                    ndvi_pre,
+                    ndvi_post,
+                    pre_bosque,
+                    float(args.ndvi_bosque),
+                    float(args.dndvi),
+                )
             ) & np.isfinite(ndvi_post)
             cerca_radar = nisar.dilatar(perdida_radar, 2)
             corroborado_radar = perdida_optica & cerca_radar
@@ -1791,7 +1841,13 @@ def main() -> int:
         if detector_ndvi:
             # naranja = desmonte optico sin senal de radar (dosel denso satura
             # el HV en parches chicos); el ruido radar sin caida optica no se pinta.
-            candidato_mask = perdida_optica & ~corroborado_radar
+            candidato_mask = _es_candidata(
+                perdida_optica,
+                corroborado_radar,
+                ndvi_pre,
+                ndvi_post,
+                float(args.dndvi_candidata),
+            )
         else:
             candidato_mask = perdida_radar & ~perdida
         if args.ganancia:
@@ -2091,6 +2147,7 @@ def main() -> int:
                     {
                         "ndvi_bosque": float(args.ndvi_bosque),
                         "dndvi_umbral": float(args.dndvi),
+                        "dndvi_candidata": float(args.dndvi_candidata),
                         "tolerancia_radar_px": 2,
                         "perdida_optica_ha": round(
                             nisar.hectareas(

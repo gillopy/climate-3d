@@ -286,5 +286,93 @@ class CacheVersionada(unittest.TestCase):
         self.assertGreaterEqual(original, 3)
 
 
+class PerdidaNdviConBosque(unittest.TestCase):
+    """La caida optica solo es perdida donde el radar declaro bosque.
+
+    Caso real del par 2026-01-08 -> 2026-11-16 en el Este: soja con NDVI 0.7 y
+    HV bajo en enero que en noviembre esta cosechada. El NDVI cae igual que un
+    desmonte, pero el radar nunca vio bosque ahi.
+    """
+
+    def _marca(self, pre, post, bosque, ndvi_bosque=0.5, dndvi=0.3):
+        return bool(
+            nisar_cambio._perdida_ndvi(
+                np.array([[pre]], dtype=float),
+                np.array([[post]], dtype=float),
+                np.array([[bosque]], dtype=bool),
+                ndvi_bosque,
+                dndvi,
+            )[0, 0]
+        )
+
+    def test_un_cultivo_cosechado_no_es_perdida(self):
+        self.assertFalse(self._marca(0.7, 0.3, False))
+
+    def test_un_bosque_que_cae_si_es_perdida(self):
+        self.assertTrue(self._marca(0.7, 0.3, True))
+
+    def test_sin_caida_no_es_perdida(self):
+        self.assertFalse(self._marca(0.7, 0.65, True))
+
+    def test_nan_no_es_perdida(self):
+        self.assertFalse(self._marca(float("nan"), 0.3, True))
+        self.assertFalse(self._marca(0.7, float("nan"), True))
+
+
+class PerdidaNdviLimites(unittest.TestCase):
+    """Los bordes de `_perdida_ndvi` son inclusivos: `<=` y `>=`."""
+
+    def _marca(self, pre, post, bosque, ndvi_bosque=0.5, dndvi=0.3):
+        return bool(
+            nisar_cambio._perdida_ndvi(
+                np.array([[pre]], dtype=float),
+                np.array([[post]], dtype=float),
+                np.array([[bosque]], dtype=bool),
+                ndvi_bosque,
+                dndvi,
+            )[0, 0]
+        )
+
+    def test_limite_dndvi_inclusivo(self):
+        # El umbral se escribe como la misma resta del test: 0.5 - 0.7 no es
+        # exacto en binario (-0.19999999999999996), y escribirlo como 0.2
+        # perderia el borde por representacion, no por criterio.
+        umbral = 0.7 - 0.5
+        self.assertTrue(self._marca(0.7, 0.5, True, dndvi=umbral))
+        self.assertFalse(self._marca(0.7, 0.5001, True, dndvi=umbral))
+
+    def test_limite_ndvi_bosque_inclusivo(self):
+        self.assertTrue(self._marca(0.5, 0.2, True))
+        self.assertFalse(self._marca(0.4999, 0.2, True))
+
+
+class UmbralCandidata(unittest.TestCase):
+    """La candidata es una interseccion de mascaras: optica, sin radar, caida mayor."""
+
+    def _candidata(self, pre, post, radar=False, perdida=True, umbral=0.30):
+        return bool(
+            nisar_cambio._es_candidata(
+                np.array([[perdida]], dtype=bool),
+                np.array([[radar]], dtype=bool),
+                np.array([[pre]], dtype=float),
+                np.array([[post]], dtype=float),
+                umbral,
+            )[0, 0]
+        )
+
+    def test_una_caida_menor_que_el_umbral_no_pinta(self):
+        # 0.5 - 0.75 = -0.25 exacto en binario: cae por criterio, no por float.
+        self.assertFalse(self._candidata(0.75, 0.5))
+
+    def test_una_caida_mayor_sin_radar_pinta(self):
+        self.assertTrue(self._candidata(0.75, 0.4))
+
+    def test_con_radar_es_confirmada_no_candidata(self):
+        self.assertFalse(self._candidata(0.75, 0.4, radar=True))
+
+    def test_sin_perdida_optica_no_es_candidata(self):
+        self.assertFalse(self._candidata(0.75, 0.4, perdida=False))
+
+
 if __name__ == "__main__":
     unittest.main()
