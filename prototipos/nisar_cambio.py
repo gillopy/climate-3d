@@ -179,34 +179,51 @@ def _misma_pasada(a, b) -> bool:
     return abs(hora_a - hora_b) <= timedelta(hours=1)
 
 
+def _nubes_pasada(items) -> float:
+    """Nubosidad media de una pasada; 100 si no declara.
+
+    Se promedia en vez de tomar el minimo: una sola tile limpia no hace limpia
+    a la pasada, y el NDVI y el color tienen que puntuar con la misma cuenta.
+    """
+    valores = [
+        float(getattr(item, "properties", {}).get("eo:cloud_cover", 100.0))
+        for item in items
+    ]
+    return sum(valores) / max(1, len(valores))
+
+
 def _pasada_mas_completa(items, fecha):
     """Tiles de UNA sola orbita: la que mas cubre la caja.
 
     `buscar_items` ordena por nubosidad global, asi que dentro del limite de
     items mezcla tiles de dias distintos. Componer dos fechas en la misma
     mediana cambia el indice, y el tile que queda afuera deja un rectangulo
-    negro en la esquina. Se elige un solo dia: el que trae mas tiles, y a
-    igualdad el mas cercano a la fecha pedida.
+    negro en la esquina. Se agrupa por pasada (mismo dia y hora, ver
+    `_misma_pasada`) y se elige la que trae mas tiles; a igualdad, la mas
+    cercana a la fecha pedida y despues la mas limpia.
     """
-    grupos: dict[str, list] = {}
+    grupos: list[list] = []
     for item in items:
-        dia = str(getattr(item, "datetime", ""))[:10]
-        grupos.setdefault(dia, []).append(item)
+        for grupo in grupos:
+            if _misma_pasada(grupo[0], item):
+                grupo.append(item)
+                break
+        else:
+            grupos.append([item])
     if not grupos:
         return items
 
-    def clave(grupo):
-        dia, lote = grupo
-        try:
-            dias = abs((datetime.strptime(dia, "%Y-%m-%d").date() - fecha).days)
-        except ValueError:
-            dias = 0
-        nubes = sum(
-            float(item.properties.get("eo:cloud_cover", 100.0)) for item in lote
-        ) / max(1, len(lote))
-        return (-len(lote), dias, nubes)
+    def clave(lote):
+        return (-len(lote), _dias_de(lote[0], fecha), _nubes_pasada(lote))
 
-    return min(grupos.items(), key=clave)[1]
+    return min(grupos, key=clave)
+
+
+def _px_compuesto(forma) -> int:
+    """Ancho en px del compuesto ``comparar``: dos paneles mas la separacion."""
+    ancho = int(forma[1])
+    separacion = max(6, ancho // 150)
+    return min(4096, 2 * ancho + separacion)
 
 
 def _px_panel(forma) -> int:
@@ -216,9 +233,7 @@ def _px_panel(forma) -> int:
     mismo valor para que las dos salgan al mismo tamano y el visor no las
     reescale distinto.
     """
-    ancho = int(forma[1])
-    separacion = max(6, ancho // 150)
-    return max(1, min(4096, 2 * ancho + separacion) // 2)
+    return max(1, _px_compuesto(forma) // 2)
 
 
 def _ha_texto(hectareas: float) -> str:
@@ -1149,6 +1164,44 @@ def main() -> int:
                 ("hls_s30", hls, "s30", 30.0),
             ]
 
+        if args.max_items < 6:
+            # El flag es la palanca de costo del usuario, pero el color y los
+            # indices no pueden componer una caja que cruza 4-6 tiles con menos.
+            print(
+                f"aviso: --max-items {args.max_items} no alcanza para las 4-6 "
+                "tiles que puede cruzar la caja; color e indices piden un "
+                "minimo de 6 para no dejar huecos"
+            )
+
+        _busquedas: dict[tuple, list] = {}
+
+        def _buscar_items(nombre, modulo, fecha, kwargs, maximo, orden=None):
+            """`buscar_items` memoizado por proveedor y fecha.
+
+            La misma fecha se pide en el NDVI, en los indices y en el color:
+            sin esto cada etapa vuelve a abrir el catalogo STAC.
+            """
+            clave = (
+                nombre,
+                fecha.isoformat(),
+                int(args.dias),
+                float(args.nubes),
+                int(maximo),
+                orden or "",
+            )
+            if clave not in _busquedas:
+                extra = {"orden": orden} if orden else {}
+                _busquedas[clave] = modulo.buscar_items(
+                    (oeste, sur, este, norte),
+                    fecha,
+                    int(args.dias),
+                    float(args.nubes),
+                    int(maximo),
+                    **kwargs,
+                    **extra,
+                )
+            return _busquedas[clave]
+
         def _ndvi(fecha_texto: str) -> tuple[np.ndarray | None, list[dict], str]:
             """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla."""
             motivos = []
@@ -1160,13 +1213,8 @@ def main() -> int:
                     continue
                 kwargs = {"sensor": sensor} if sensor else {}
                 try:
-                    items = modulo.buscar_items(
-                        (oeste, sur, este, norte),
-                        fecha,
-                        int(args.dias),
-                        float(args.nubes),
-                        max(int(args.max_items) * 2, 8),
-                        **kwargs,
+                    items = _buscar_items(
+                        nombre, modulo, fecha, kwargs, max(int(args.max_items) * 2, 8)
                     )
                 except Exception as exc:  # noqa: BLE001 - provider optional
                     motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
@@ -1178,11 +1226,8 @@ def main() -> int:
                 items = _pasada_mas_completa(items, fecha)
                 cercano = optico.ordenar_por_cercania(items, fecha)[0]
                 # El compuesto usa varios items: la nubosidad que importa es la
-                # del mas limpio, no la del primero de la lista.
-                nubes = min(
-                    float(item.properties.get("eo:cloud_cover", 100.0))
-                    for item in items
-                )
+                # de la pasada completa, no la de una tile limpia.
+                nubes = _nubes_pasada(items)
                 candidatos.append(
                     (
                         _puntaje(_dias_de(cercano, fecha), nubes, mpp),
@@ -1220,11 +1265,11 @@ def main() -> int:
                 return None, [], "faltan rasterio/pystac-client"
             try:
                 fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-                items = sentinel2.buscar_items(
-                    (oeste, sur, este, norte),
+                items = _buscar_items(
+                    "sentinel2",
+                    sentinel2,
                     fecha,
-                    int(args.dias),
-                    float(args.nubes),
+                    {},
                     # Margen de tiles: la caja cruza 4 y el limite por nubosidad
                     # puede traer escenas de otra fecha en lugar de la cuarta
                     # tile de la pasada.
@@ -1461,17 +1506,16 @@ def main() -> int:
                         continue
                     kwargs = {"sensor": sensor} if sensor else {}
                     try:
-                        items = modulo.buscar_items(
-                            (oeste, sur, este, norte),
+                        items = _buscar_items(
+                            nombre,
+                            modulo,
                             fecha,
-                            int(args.dias),
-                            float(args.nubes),
+                            kwargs,
                             # El color necesita TODAS las tiles de la pasada: la
                             # caja de 51 km cruza 4, y con 3 quedaba un
                             # rectangulo negro en la esquina sin escena.
                             max(int(args.max_items), 6),
                             orden="cercania",
-                            **kwargs,
                         )
                     except Exception as exc:  # noqa: BLE001 - proveedor opcional
                         motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
@@ -1481,7 +1525,7 @@ def main() -> int:
                         continue
                     cercano = optico.ordenar_por_cercania(items, fecha)[0]
                     pasada = [i for i in items if _misma_pasada(i, cercano)]
-                    nubes = float(cercano.properties.get("eo:cloud_cover", 100.0))
+                    nubes = _nubes_pasada(pasada)
                     candidatos.append(
                         (
                             _puntaje(_dias_de(cercano, fecha), nubes, mpp),
@@ -1908,7 +1952,7 @@ def main() -> int:
                     (x0_panel + 8, 8), texto, font=fuente, fill=(247, 248, 248)
                 )
             rgb = np.asarray(lienzo)
-            px = min(4096, rgb.shape[1])
+            px = _px_compuesto(gris_antes.shape)
             panel_parcelas = (ancho_panel, separacion)
             # Capas sueltas para el comparador de barrido del visor. El nombre
             # (``_antes``/``_despues``) es el contrato con el frontend: no corta

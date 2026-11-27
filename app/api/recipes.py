@@ -2852,7 +2852,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                     "--modo", modo_cambio,
                     "--umbral", f"{umbral:g}",
                     "--hv-min", f"{hv_min:g}",
-                    *(["--optico", optico] if verificar and optico != "sentinel2" else []),
+                    *(["--optico", optico]
+                      if (verificar or color_real) and optico != "sentinel2"
+                      else []),
                     *(["--verificar-s2"] if verificar else []),
                     *(["--confirmar-temporal", str(confirmar_temporal)]
                       if confirmar_temporal > 0 else []),

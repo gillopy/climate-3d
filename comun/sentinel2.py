@@ -63,7 +63,10 @@ BANDAS_COLOR = ("B02", "B03", "B04", "SCL")
 #: Subir esto invalida toda la cache en disco (cambia el prefijo de la clave).
 #: v2: el color real se guarda en reflectancia 0..1 (antes eran DN de L2A) para
 #: que una fecha Sentinel-2 y otra HLS compartan la misma escala.
-CACHE_VERSION = 2
+#: v3: `_dentro` recorta la ventana a los limites de la tile. Un compuesto
+#: guardado antes del arreglo tiene la misma clave pero los pixeles corridos o
+#: estirados, asi que la version tiene que subir para no servirlo.
+CACHE_VERSION = 3
 
 
 def _ventana(src, bbox):
@@ -320,9 +323,6 @@ def _componer(
                     f"aviso: {item.id} fallo al leer/reproyectar "
                     f"({type(exc).__name__}: {exc}); se omite"
                 )
-        if leido is None:
-            continue
-
         if leido is None:
             continue
 

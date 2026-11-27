@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -172,21 +172,22 @@ class EleccionDelProveedor(unittest.TestCase):
 class PasadaMasCompleta(unittest.TestCase):
     """El compuesto usa un solo dia: el que trae mas tiles de la caja."""
 
-    def _item(self, dia, tile, nubes=0.0):
+    def _item(self, dia, tile, nubes=0.0, segundo=0):
         item = type("_Item", (), {})()
         item.id = f"T20K{tile}"
-        item.datetime = datetime.strptime(dia, "%Y-%m-%d")
+        item.datetime = datetime.strptime(dia, "%Y-%m-%d") + timedelta(seconds=segundo)
         item.properties = {"eo:cloud_cover": nubes}
         return item
 
     def test_elige_la_pasada_con_mas_tiles_aunque_tenga_mas_nubes(self):
-        # Caso real: 3 tiles del 09/11 + 1 del 04/11 con menos nubes.
+        # Caso real: 3 tiles del 09/11 + 1 del 04/11 con menos nubes, con los
+        # desfasajes de adquisicion reales (decenas de segundos, no identicos).
         items = [
-            self._item("2026-11-09", "QC", 0.0),
-            self._item("2026-11-09", "QB", 0.0),
+            self._item("2026-11-09", "QC", 0.0, segundo=0),
+            self._item("2026-11-09", "QB", 0.0, segundo=37),
             self._item("2026-11-04", "PC", 1.1),
-            self._item("2026-11-09", "PC", 1.2),
-            self._item("2026-11-09", "PB", 3.6),
+            self._item("2026-11-09", "PC", 1.2, segundo=81),
+            self._item("2026-11-09", "PB", 3.6, segundo=112),
         ]
         elegidos = nisar_cambio._pasada_mas_completa(
             items, datetime(2026, 11, 16).date()
@@ -209,6 +210,60 @@ class PasadaMasCompleta(unittest.TestCase):
 
     def test_sin_items_devuelve_lo_recibido(self):
         self.assertEqual(nisar_cambio._pasada_mas_completa([], datetime(2026, 11, 9).date()), [])
+
+    def test_item_sin_fecha_no_le_gana_a_la_fecha_pedida(self):
+        sin_fecha = type("_Item", (), {})()
+        sin_fecha.id = "SIN_FECHA"
+        sin_fecha.datetime = None
+        sin_fecha.properties = {"eo:cloud_cover": 0.0}
+        con_fecha = self._item("2026-11-16", "QC", 5.0)
+        elegidos = nisar_cambio._pasada_mas_completa(
+            [sin_fecha, con_fecha], datetime(2026, 11, 16).date()
+        )
+        self.assertEqual([i.id for i in elegidos], ["T20KQC"])
+
+    def test_misma_pasada_tolera_los_segundos_de_la_adquisicion(self):
+        a = self._item("2026-11-09", "QC", segundo=0)
+        b = self._item("2026-11-09", "QB", segundo=74)
+        otro_dia = self._item("2026-11-14", "PC", segundo=0)
+        self.assertTrue(nisar_cambio._misma_pasada(a, b))
+        self.assertFalse(nisar_cambio._misma_pasada(a, otro_dia))
+
+    def test_px_panel_es_la_mitad_del_compuesto(self):
+        for forma in ((1209, 1293), (2415, 2585), (400, 400)):
+            self.assertEqual(
+                nisar_cambio._px_panel(forma),
+                max(1, nisar_cambio._px_compuesto(forma) // 2),
+            )
+
+
+@unittest.skipUnless(HAY_RASTERIO, "faltan rasterio/pystac-client")
+class CacheVersionada(unittest.TestCase):
+    """El arreglo de ventana cambio los pixeles: la cache vieja no se puede reusar."""
+
+    def test_cambiar_la_version_cambia_la_clave(self):
+        from affine import Affine
+
+        argumentos = (
+            (0.0, 0.0, 1.0, 1.0),
+            (10, 10),
+            Affine.identity(),
+            "EPSG:32720",
+            100,
+            ("B04",),
+            [],
+        )
+        clave = sentinel2._clave_cache(*argumentos)
+        original = sentinel2.CACHE_VERSION
+        try:
+            sentinel2.CACHE_VERSION = original + 1
+            otra = sentinel2._clave_cache(*argumentos)
+        finally:
+            sentinel2.CACHE_VERSION = original
+        # La version entra en el hash: subirla es lo que invalida la cache en
+        # disco de un compuesto calculado con la ventana sin recortar.
+        self.assertNotEqual(clave, otra)
+        self.assertGreaterEqual(original, 3)
 
 
 if __name__ == "__main__":
