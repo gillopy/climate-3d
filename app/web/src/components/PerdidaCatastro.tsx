@@ -5,6 +5,7 @@ import { analizarPerdida, getMascaraPerdida } from "../catastro";
 import type { CatastroAfectadas } from "../catastro";
 import { areaTexto } from "./CatastroPanel";
 import { MapaPerdida } from "./MapaPerdida";
+import { OficialParcela } from "./OficialParcela";
 
 const NUMERO = new Intl.NumberFormat("es-PY");
 
@@ -109,7 +110,9 @@ export function PerdidaCatastro({ url, perdidaHa, fechas }: Props) {
       <h4>Inmuebles afectados</h4>
       <p className="perdida-catastro__intro">
         Cruza la pérdida detectada con el catastro del SNC: dice a qué inmueble
-        pertenece cada zona roja, con padrón, finca y matrícula.
+        pertenece cada zona roja, con padrón, finca y matrícula. En cada inmueble,
+        <strong> Titular y expedientes</strong> consulta el nombre y los expedientes
+        que publica el SNC.
       </p>
 
       <div className="catastro__acciones">
@@ -185,6 +188,7 @@ export function PerdidaCatastro({ url, perdidaHa, fechas }: Props) {
                           : ""}
                       </span>
                     </button>
+                    <OficialParcela props={props} />
                   </li>
                 );
               })}
