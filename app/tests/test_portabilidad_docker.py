@@ -147,6 +147,40 @@ class ElLanzadorNativo(unittest.TestCase):
         self.assertIn(b"\r\n", (DESPLIEGUE / "ARRANCAR.bat").read_bytes())
 
 
+class ElPrimerArranque(unittest.TestCase):
+    """Un repo recién bajado no trae `.venv` ni `app\\web\\dist`.
+
+    Antes el lanzador moría con "falta .venv" y había que seguir el README a mano
+    para el primer arranque; ahora instala lo que falta y sigue (o lo explica).
+    """
+
+    def setUp(self) -> None:
+        self.texto = (DESPLIEGUE / "ARRANCAR.ps1").read_text(encoding="utf-8")
+
+    def test_instala_el_entorno_y_no_muere_por_falta_de_venv(self) -> None:
+        self.assertIn("uv sync", self.texto)
+        self.assertLess(self.texto.index("uv sync"), self.texto.index("-m uvicorn"))
+
+    def test_puede_instalar_uv_si_la_maquina_no_lo_tiene(self) -> None:
+        # Es la única pieza que hay que traer: uv baja también el Python 3.12+.
+        self.assertIn("astral-sh.uv", self.texto)
+
+    def test_compila_la_consola_web_si_falta_el_dist(self) -> None:
+        # Sin app\web\dist la API arranca pero "/" no existe: el navegador abre
+        # una página en blanco en vez de la consola.
+        self.assertIn("npm run build", self.texto)
+        self.assertIn("app\\web\\dist", self.texto)
+
+    def test_la_instalacion_se_puede_desactivar(self) -> None:
+        # Servidores y pruebas: no bajar cosas de la red sin permiso.
+        self.assertIn("$SinInstalar", self.texto)
+
+    def test_el_mensaje_viejo_sigue_para_sin_instalar(self) -> None:
+        # LEEME.md y app/README.md citan este mensaje: con -SinInstalar se
+        # conserva el arranque que falla en vez de instalar.
+        self.assertIn("falta .venv", self.texto)
+
+
 class ElSelloDeCommitDeLaImagen(unittest.TestCase):
     """Docker no puede servir código viejo sin avisar."""
 
@@ -170,6 +204,88 @@ class ElSelloDeCommitDeLaImagen(unittest.TestCase):
         self.assertIn("rev-parse --short HEAD", self.bat)
         self.assertIn('if /i "%IMAGEN_COMMIT%"=="%COMMIT%"', self.bat)
         self.assertIn("docker compose build", self.bat)
+
+    def test_el_build_que_dispara_el_asistente_tambien_va_sellado(self) -> None:
+        # setup.ps1 levanta el contenedor con `docker compose up -d`, y ese `up`
+        # es el que compila cuando no hay imagen. Sin exportar el commit antes,
+        # la imagen quedaba "desconocido" y ARRANCAR-DOCKER.bat después la
+        # rechazaba: el camino que documenta docs/DOCKER.md se autobloqueaba.
+        texto = (DESPLIEGUE / "setup.ps1").read_text(encoding="utf-8")
+        self.assertIn("$env:CLIMATE3D_COMMIT", texto)
+        self.assertLess(texto.index("$env:CLIMATE3D_COMMIT"), texto.index("docker compose up -d"))
+
+    def test_el_build_del_asistente_de_linux_tambien_va_sellado(self) -> None:
+        texto = (DESPLIEGUE / "setup.sh").read_text(encoding="utf-8")
+        self.assertIn("CLIMATE3D_COMMIT", texto)
+        self.assertLess(texto.index("CLIMATE3D_COMMIT"), texto.index("docker compose up -d"))
+
+    def test_la_imagen_que_compilo_el_lanzador_se_acepta(self) -> None:
+        # Compilar y después rechazar el propio build fue el bug: sin .git (repo
+        # bajado como ZIP) el sello no puede ser un commit, pero la procedencia
+        # se conoce igual porque la imagen salió de esta carpeta en esta corrida.
+        cuerpo = _sin_comentarios(self.bat)
+        self.assertIn("COMPILADA_ACA", cuerpo)
+        self.assertLess(
+            cuerpo.index(":imagen_recien_compilada"),
+            cuerpo.index(":imagen_sin_sello"),
+        )
+        # Sólo se marca después de compilar: marcarla antes aceptaría una imagen
+        # que no salió de este build.
+        self.assertLess(
+            cuerpo.index("docker compose build"),
+            cuerpo.index('set "COMPILADA_ACA=1"'),
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "cmd es de Windows")
+    def test_los_avisos_no_se_comen_el_texto(self) -> None:
+        # `setlocal enabledelayedexpansion` trata `!` como inicio de variable: un
+        # `echo       ! La imagen no trae un sello...: se compilo` imprimía sólo
+        # "se compilo", justo en el aviso que explica por qué se rechaza la
+        # imagen. `^^!` lo deja literal. La prueba corre las líneas reales.
+        import subprocess
+
+        avisos = [
+            linea.strip()
+            for linea in self.bat.splitlines()
+            if linea.strip().lower().startswith("echo") and "!" in linea
+        ]
+        self.assertTrue(avisos, "no quedaron avisos con `!` en el lanzador")
+        with tempfile.TemporaryDirectory() as carpeta:
+            script = Path(carpeta) / "avisos.bat"
+            script.write_text(
+                "@echo off\r\nsetlocal enabledelayedexpansion\r\n"
+                + "\r\n".join(avisos)
+                + "\r\n",
+                encoding="ascii",
+                newline="",
+            )
+            salida = subprocess.run(
+                ["cmd", "/c", str(script)], capture_output=True, text=True
+            ).stdout
+
+        for esperado in (
+            "La imagen se compilo con el commit",
+            "El build no grabo el sello",
+            "La imagen no trae un sello de commit",
+            "CLIMATE3D_SIN_SELLO=1: arranco sin verificar",
+        ):
+            with self.subTest(esperado=esperado):
+                self.assertIn(esperado, salida)
+
+    def test_un_sello_que_no_es_un_commit_pide_recompilar(self) -> None:
+        # "local" (build sin .git) o "desconocido" (build a mano) no se pueden
+        # comparar contra HEAD, y cualquiera puede escribirlos en un .tar: se
+        # ofrece recompilar; si el operador dice que no, no se arranca.
+        cuerpo = _sin_comentarios(self.bat)
+        bloque = cuerpo[cuerpo.index(":imagen_sin_commit"):cuerpo.index(":imagen_sin_sello")]
+        self.assertIn("docker compose build", bloque)
+        self.assertIn("goto imagen_sin_sello", bloque)
+
+    def test_sin_git_el_sello_por_defecto_no_es_un_commit_vacio(self) -> None:
+        # `git rev-parse` no devuelve nada en una copia sin .git: si el build
+        # recibe un valor vacío, la imagen sale con el default del Dockerfile.
+        cuerpo = _sin_comentarios(self.bat)
+        self.assertIn('set "CLIMATE3D_COMMIT=local"', cuerpo)
 
     def test_una_imagen_sin_sello_no_se_confunde_con_vieja(self) -> None:
         # `docker inspect --format` imprime `<no value>` cuando la imagen no tiene

@@ -50,6 +50,11 @@ comunes").
 
 ### 2. Instalación (una sola vez)
 
+**No hace falta hacer esto a mano**: `despliegue\ARRANCAR.bat` crea el `.venv`
+(`uv sync`) y compila la consola web en el primer arranque, si faltan. Los comandos
+de abajo son el mismo trabajo, paso por paso, para cuando querés controlarlo vos
+(o correr con `ARRANCAR.ps1 -SinInstalar` y fallar en vez de instalar).
+
 ```powershell
 # entorno unico: pipeline y consola juntos (uv lee pyproject.toml + uv.lock)
 uv sync

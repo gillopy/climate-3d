@@ -36,6 +36,9 @@ powershell -ExecutionPolicy Bypass -File .\despliegue\setup.ps1
 5. Escribe `.env` (UTF-8 sin BOM) en `despliegue/`.
 6. Valida `despliegue/docker-compose.yml` con `docker compose config`.
 7. Levanta el contenedor y espera a que `/api/health` responda con el pipeline listo.
+8. Si el `compose up` es el que compila, exporta antes `CLIMATE3D_COMMIT` (el commit
+   actual) para que la imagen quede **sellada**: `ARRANCAR-DOCKER.bat` no arranca una
+   imagen que no puede ubicar.
 
 Al final imprime la dirección: **http://127.0.0.1:8080**.
 
@@ -114,6 +117,7 @@ algo adelante que autentique.
 | `la raíz de datos … no es escribible` | en Linux, el UID 1000 del contenedor no es dueño de la carpeta | `sudo chown -R 1000:1000 "$DATA_DIR"` |
 | `'$DATA_DIR/.media' no es escribible` | el volumen no tiene permiso para el UID 1000 | `sudo mkdir -p "$DATA_DIR/.media" && sudo chown -R 1000:1000 "$DATA_DIR"` |
 | `port is already allocated` | el 8080 está ocupado | cambiá `PORT` en `.env` |
+| `No puedo verificar de donde salio la imagen` | la imagen no trae el sello del commit (build a mano, `.tar` sin sello o tag mutable) | aceptá recompilar; o `docker image rm climate3d:local` y volvé a ejecutar |
 | un render falla con `eccodes` | falta la librería del sistema | `docker compose build --no-cache` |
 | el primer render tarda muchísimo | está bajando datos satelitales | es normal: mirá `docker compose logs -f app` |
 
@@ -124,7 +128,11 @@ registry, el otro solo baja la imagen:
 
 ```bash
 # una vez, en la máquina que la publica
-docker build -f despliegue/Dockerfile -t ghcr.io/USUARIO/climate3d:latest .
+# el sello del commit va en el build: sin él, el lanzador de la otra persona la
+# rechaza (no puede saber de dónde salió) y le pide recompilarla.
+docker build -f despliegue/Dockerfile \
+  --build-arg CLIMATE3D_COMMIT=$(git rev-parse --short HEAD) \
+  -t ghcr.io/USUARIO/climate3d:latest .
 docker push ghcr.io/USUARIO/climate3d:latest
 ```
 
@@ -137,6 +145,11 @@ Después, en el `docker-compose.yml` de la otra persona (paquete `despliegue/`):
 ```
 
 Y `docker compose up -d` baja la imagen en vez de compilarla.
+
+Ese sello es el commit, no una firma: alcanza para no servir código viejo ni una
+imagen de origen desconocido, pero no prueba autoría. Si necesitás eso, publicá por
+**digest** (`docker pull ghcr.io/USUARIO/climate3d@sha256:...`) y poné esa
+referencia en `image:` del compose: un digest no puede cambiar de contenido.
 
 ## Lo que este diseño no hace
 

@@ -10,6 +10,11 @@
       4. Levanta la consola y abre http://127.0.0.1:8000 en el navegador por defecto,
          en cuanto la API responde.
 
+    Antes de preguntar nada instala lo que falta en un repo recien bajado: el
+    entorno .venv (uv sync) y la consola web compilada (npm run build). Sin eso,
+    el primer arranque obligaba a seguir el README a mano. -SinInstalar conserva
+    el modo viejo: falla con el mensaje en vez de bajar cosas de la red.
+
     Las claves quedan en %LOCALAPPDATA%\climate3d\credenciales.json, fuera del repo, y
     se exportan al proceso: los scripts del pipeline las heredan.
 
@@ -24,6 +29,9 @@
 
 .EXAMPLE
     .\ARRANCAR.ps1 -SinNavegador      # no abre el navegador (servidor headless)
+
+.EXAMPLE
+    .\ARRANCAR.ps1 -SinInstalar       # no instala nada: falla si falta entorno o web
 #>
 [CmdletBinding()]
 param(
@@ -32,7 +40,8 @@ param(
     [switch]$SinPreguntar,
     [switch]$SinMigrar,
     [switch]$SoloConfigurar,
-    [switch]$SinNavegador
+    [switch]$SinNavegador,
+    [switch]$SinInstalar
 )
 
 $ErrorActionPreference = 'Continue'
@@ -67,14 +76,121 @@ function Estado {
     return 'si'
 }
 
-$python = Join-Path $raizRepo '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $python)) {
-    Fallar 'falta .venv en la raiz del repo. Es el unico entorno: pipeline y consola. Ver app\README.md.'
+# --- entorno: se instala solo la primera vez --------------------------------
+# Un repo recien clonado no trae .venv (esta en .gitignore) ni app\web\dist (el
+# build de Vite): sin esto el lanzador moria con "falta .venv" y el primer
+# arranque obligaba a seguir el README a mano. -SinInstalar conserva ese modo.
+
+function Buscar-Ejecutable {
+    param([string]$Nombre, [string[]]$Rutas)
+    $cmd = Get-Command $Nombre -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    foreach ($ruta in $Rutas) {
+        if ($ruta -and (Test-Path -LiteralPath $ruta)) { return $ruta }
+    }
+    return $null
 }
-# Un solo entorno: si falta la parte web, el mensaje dice que instalar.
-& $python -c "import fastapi, uvicorn" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Fallar 'al .venv le faltan las dependencias de la consola. Corre: uv sync'
+
+function Refrescar-Path {
+    # winget actualiza el PATH del usuario, pero este proceso ya arranco con el
+    # viejo: se agrega lo que quedo en el registro sin perder lo que ya tenia
+    # (por ejemplo, el PATH que armo la consola que lanzo el .bat).
+    $maquina = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $usuario = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $extra = (@($maquina, $usuario) | Where-Object { $_ }) -join ';'
+    if ($extra) { $env:Path = "$env:Path;$extra" }
+}
+
+function Instalar-ConWinget {
+    param([string]$Id, [string]$Nombre)
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $false }
+    Write-Host ("  bajando {0} con winget (una sola vez, tarda unos minutos)..." -f $Nombre)
+    & winget install --id $Id -e --silent --accept-source-agreements --accept-package-agreements 2>&1 | Out-Null
+    Refrescar-Path
+    return $true
+}
+
+$rutasUv = @(
+    (Join-Path $env:USERPROFILE '.local\bin\uv.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\uv\uv.exe')
+)
+$rutasNpm = @(
+    (Join-Path $env:ProgramFiles 'nodejs\npm.cmd'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\nodejs\npm.cmd')
+)
+
+$python = Join-Path $raizRepo '.venv\Scripts\python.exe'
+$entornoListo = $false
+if (Test-Path -LiteralPath $python) {
+    & $python -c "import fastapi, uvicorn" 2>$null | Out-Null
+    $entornoListo = ($LASTEXITCODE -eq 0)
+}
+
+if (-not $entornoListo) {
+    if ($SinInstalar) {
+        if (Test-Path -LiteralPath $python) {
+            Fallar 'al .venv le faltan las dependencias de la consola. Corre: uv sync'
+        }
+        Fallar 'falta .venv en la raiz del repo. Es el unico entorno: pipeline y consola. Ver app\README.md.'
+    }
+    $uv = Buscar-Ejecutable 'uv' $rutasUv
+    if (-not $uv) {
+        Paso 'Entorno: falta uv, el instalador del entorno de Python'
+        Instalar-ConWinget 'astral-sh.uv' 'uv' | Out-Null
+        $uv = Buscar-Ejecutable 'uv' $rutasUv
+    }
+    if (-not $uv) {
+        Fallar 'no pude instalar uv. Instalalo a mano: winget install astral-sh.uv (o pip install uv) y volve a ejecutar.'
+    }
+    Paso 'Instalando el entorno de Python (uv sync: la primera vez tarda unos minutos)'
+    & $uv sync | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        Fallar 'uv sync fallo. Revisa la salida de arriba: suele ser red o espacio en disco.'
+    }
+    if (-not (Test-Path -LiteralPath $python)) {
+        Fallar "uv sync termino pero no encontre '$python'."
+    }
+    Ok 'entorno listo (.venv)'
+}
+
+# Sin app\web\dist la API arranca pero "/" no existe: el navegador abriria una
+# pagina en blanco. Se compila una sola vez (npm ci + Vite).
+$dist = Join-Path $raizRepo 'app\web\dist\index.html'
+if (-not (Test-Path -LiteralPath $dist)) {
+    if ($SinInstalar) {
+        Fallar 'falta la consola compilada (app\web\dist). Corre: cd app\web; npm install; npm run build'
+    }
+    $npm = Buscar-Ejecutable 'npm.cmd' $rutasNpm
+    if (-not $npm) {
+        Paso 'Consola web: falta Node.js (npm)'
+        Instalar-ConWinget 'OpenJS.NodeJS.LTS' 'Node.js LTS' | Out-Null
+        $npm = Buscar-Ejecutable 'npm.cmd' $rutasNpm
+    }
+    if (-not $npm) {
+        Fallar 'no pude instalar Node.js. Instalalo a mano: winget install OpenJS.NodeJS.LTS y volve a ejecutar.'
+    }
+    $web = Join-Path $raizRepo 'app\web'
+    $falloWeb = $null
+    Push-Location -LiteralPath $web
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $web 'node_modules'))) {
+            Paso 'Instalando las dependencias de la consola web (npm ci)'
+            & $npm ci | Out-Host
+            if ($LASTEXITCODE -ne 0) { $falloWeb = 'npm ci fallo. Revisa la salida de arriba.' }
+        }
+        if (-not $falloWeb) {
+            Paso 'Compilando la consola web (npm run build)'
+            & $npm run build | Out-Host
+            if ($LASTEXITCODE -ne 0) { $falloWeb = 'npm run build fallo. Revisa la salida de arriba.' }
+        }
+    } finally {
+        Pop-Location
+    }
+    if ($falloWeb) { Fallar $falloWeb }
+    if (-not (Test-Path -LiteralPath $dist)) {
+        Fallar 'la compilacion no dejo app\web\dist\index.html.'
+    }
+    Ok 'consola web compilada'
 }
 
 # --- configuracion actual ---------------------------------------------------

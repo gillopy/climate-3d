@@ -140,6 +140,16 @@ paso '[5/6] Validación de docker-compose.yml'
 docker compose config --quiet || fallar 'docker-compose.yml no valida con el .env generado. Corré "docker compose config" para ver el detalle.'
 ok 'la configuración es válida.'
 
+# El sello del commit se hornea al compilar, y acá el que compila es el `compose
+# up` de más abajo cuando no hay imagen. Sin exportarlo, la imagen sale "local" y
+# ARRANCAR-DOCKER.bat la manda a recompilar aunque el build sea de esta carpeta.
+SELLO=local
+if command -v git >/dev/null 2>&1; then
+    LEIDO_GIT=$(git -C .. rev-parse --short HEAD 2>/dev/null || true)
+    if [ -n "$LEIDO_GIT" ]; then SELLO="$LEIDO_GIT"; fi
+fi
+export CLIMATE3D_COMMIT="$SELLO"
+
 if [ "$SOLO_CONFIGURAR" -eq 1 ]; then
     printf '\nListo: configuré .env. Para levantar la app: docker compose up -d\n'
     exit 0
