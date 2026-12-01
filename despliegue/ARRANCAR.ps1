@@ -213,6 +213,33 @@ if (-not (Test-Path -LiteralPath $dist)) {
 # `%USERPROFILE%\...` no existe.
 $datosRepo = Join-Path $raizRepo '.datos-climate3d'
 
+# Variables de entorno de otra PC: una `CLIMATE3D_DATOS` en un disco que no existe le
+# gana a la configuracion y rompe la descarga (FileNotFoundError al crear la raiz). Si la
+# raiz de datos del entorno apunta a una unidad inexistente, se ignora todo el juego
+# `CLIMATE3D_*` de esa configuracion; si no, se descartan solo las rutas muertas.
+$datosMuerto = $false
+$datosVar = [Environment]::GetEnvironmentVariable('CLIMATE3D_DATOS')
+if (-not [string]::IsNullOrWhiteSpace($datosVar)) {
+    $anclaDatos = $null
+    try { $anclaDatos = [IO.Path]::GetPathRoot($datosVar) } catch { $anclaDatos = $null }
+    if ($anclaDatos -and -not (Test-Path -LiteralPath $anclaDatos)) { $datosMuerto = $true }
+}
+foreach ($varRaiz in @('CLIMATE3D_DATOS', 'CLIMATE3D_MEDIA', 'CLIMATE3D_NISAR', 'CLIMATE3D_CATASTRO')) {
+    $valorVar = [Environment]::GetEnvironmentVariable($varRaiz)
+    if ([string]::IsNullOrWhiteSpace($valorVar)) { continue }
+    $quitar = $datosMuerto
+    if (-not $quitar) {
+        $anclaVar = $null
+        try { $anclaVar = [IO.Path]::GetPathRoot($valorVar) } catch { $anclaVar = $null }
+        if ($anclaVar -and -not (Test-Path -LiteralPath $anclaVar)) { $quitar = $true }
+    }
+    if ($quitar) {
+        Remove-Item "Env:$varRaiz" -ErrorAction SilentlyContinue
+        Write-Host ("  !  ignoro {0}={1}: es de la configuracion de otra PC." -f $varRaiz, $valorVar) -ForegroundColor Yellow
+        Write-Host ("     Si la pusiste a mano, borrala: [Environment]::SetEnvironmentVariable('{0}', `$null, 'User')" -f $varRaiz)
+    }
+}
+
 $config = $null
 try {
     $json = & $python (Join-Path $raizRepo 'comun\rutas.py') --show 2>$null | Out-String
@@ -266,6 +293,17 @@ if ([string]::IsNullOrWhiteSpace($Raiz)) {
 if ($esLegado) {
     Write-Host ("  !  la carpeta guardada es la ruta historica del autor: {0}" -f $config.guardado) -ForegroundColor Yellow
     Write-Host ("     no se usa; los datos van a {0}" -f $Raiz)
+}
+
+# Con los datos en la carpeta del repo, la cache y NISAR tambien van ahi: una
+# variable de entorno suelta (de otra PC) dejaba la cache afuera.
+if (($Raiz -replace '[\\/]+$', '').ToLowerInvariant() -eq ($datosRepo -replace '[\\/]+$', '').ToLowerInvariant()) {
+    foreach ($varRaiz in @('CLIMATE3D_MEDIA', 'CLIMATE3D_NISAR', 'CLIMATE3D_CATASTRO')) {
+        if ([Environment]::GetEnvironmentVariable($varRaiz)) {
+            Remove-Item "Env:$varRaiz" -ErrorAction SilentlyContinue
+            Write-Host ("  !  ignoro {0}: los datos estan en el repo, asi que todo va ahi." -f $varRaiz) -ForegroundColor Yellow
+        }
+    }
 }
 
 $Raiz = $Raiz.Trim().Trim('"').Trim("'")

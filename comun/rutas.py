@@ -123,6 +123,19 @@ def _ruta_utilizable(texto: str) -> Path | None:
     return ruta
 
 
+def _variable(entorno: Mapping[str, str] | None, clave: str) -> Path | None:
+    """Ruta de una ``CLIMATE3D_*`` del entorno, sólo si su unidad existe acá.
+
+    Las variables se respetan (son la forma explícita de mover las raíces), pero una
+    que apunta a ``D:`` en una PC sin ``D:`` es de otra máquina: se ignora y se sigue
+    con la configuración o el default.
+    """
+    valor = (_entorno(entorno).get(clave) or "").strip()
+    if not valor:
+        return None
+    return _ruta_utilizable(valor)
+
+
 # --- configuración persistida ---------------------------------------------
 
 
@@ -233,9 +246,9 @@ def raiz_datos(
     la configuración del usuario ni al default. Una ruta guardada en una unidad que
     no existe (config traída de otra PC) tampoco: se cae al default.
     """
-    valor = (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip()
-    if valor:
-        return Path(valor).expanduser()
+    valor = _variable(entorno, "CLIMATE3D_DATOS")
+    if valor is not None:
+        return valor
     guardado = _config(entorno, config).get("datos")
     if guardado:
         util = _ruta_utilizable(guardado)
@@ -253,9 +266,9 @@ def raiz_media(
     Sin variable ni configuración queda debajo de los datos (``<DATOS>/.media``), que es
     el mismo acuerdo que usa el contenedor: una sola carpeta para todos los productos.
     """
-    valor = (_entorno(entorno).get("CLIMATE3D_MEDIA") or "").strip()
-    if valor:
-        return Path(valor).expanduser()
+    valor = _variable(entorno, "CLIMATE3D_MEDIA")
+    if valor is not None:
+        return valor
     mapa = _config(entorno, config)
     guardado = mapa.get("media")
     if guardado:
@@ -277,9 +290,9 @@ def raiz_nisar(
     cada escena. ``CLIMATE3D_NISAR`` existe para quien quiera los ``.h5`` en otro
     disco, que es lo que hacía el default viejo.
     """
-    valor = (_entorno(entorno).get("CLIMATE3D_NISAR") or "").strip()
-    if valor:
-        return Path(valor).expanduser()
+    valor = _variable(entorno, "CLIMATE3D_NISAR")
+    if valor is not None:
+        return valor
     mapa = _config(entorno, config)
     guardado = mapa.get("nisar")
     if guardado:
@@ -301,9 +314,9 @@ def raiz_catastro(
     configurado queda ``<datos>/catastro``: mismo acuerdo que NISAR, una sola
     carpeta para los datos que no van al repo.
     """
-    valor = (_entorno(entorno).get("CLIMATE3D_CATASTRO") or "").strip()
-    if valor:
-        return Path(valor).expanduser()
+    valor = _variable(entorno, "CLIMATE3D_CATASTRO")
+    if valor is not None:
+        return valor
     mapa = _config(entorno, config)
     guardado = mapa.get("catastro")
     if guardado:
@@ -376,7 +389,7 @@ def origen_datos(entorno: Mapping[str, str] | None = None) -> str:
     quién la eligió sin tener que adivinar. Un ``config`` cuya unidad no existe en
     esta máquina no cuenta: se reporta ``default`` porque es la que se usa.
     """
-    if (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip():
+    if _variable(entorno, "CLIMATE3D_DATOS") is not None:
         return "entorno"
     guardado = _config(entorno, None).get("datos")
     if guardado and _ruta_utilizable(guardado) is not None:

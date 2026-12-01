@@ -95,6 +95,28 @@ class RaizDeDatos(unittest.TestCase):
             else:
                 os.environ["CLIMATE3D_DATOS"] = original
 
+    def test_una_variable_en_un_disco_que_no_existe_se_ignora(self) -> None:
+        # La otra PC: `CLIMATE3D_DATOS=D:\Dataset era` a nivel de máquina le ganaba a
+        # todo y la descarga moría al crear 'D:\'. Sin D:, se ignora como al config.
+        with mock.patch.object(rutas, "_unidad_existe", return_value=False):
+            self.assertEqual(
+                rutas.raiz_datos({"CLIMATE3D_DATOS": r"D:\Dataset era"}, "nt"),
+                rutas.RAIZ / ".datos-climate3d",
+            )
+
+    def test_origen_ignora_una_variable_en_un_disco_que_no_existe(self) -> None:
+        with mock.patch.object(rutas, "_unidad_existe", return_value=False):
+            self.assertEqual(
+                rutas.origen_datos({"CLIMATE3D_DATOS": r"D:\Dataset era"}), "default"
+            )
+
+    def test_la_variable_de_media_en_disco_inexistente_se_ignora(self) -> None:
+        with mock.patch.object(rutas, "_unidad_existe", return_value=False):
+            self.assertEqual(
+                rutas.raiz_media({"CLIMATE3D_MEDIA": r"D:\x\.media"}, config={}),
+                rutas.RAIZ / ".datos-climate3d" / ".media",
+            )
+
 
 class RaizDeNisar(unittest.TestCase):
     def test_sin_configuracion_cuelga_de_los_datos(self) -> None:

@@ -38,7 +38,7 @@ toca la red: la descarga vive entera en `descargar/`.
 
 | Tema | Decisión |
 |---|---|
-| Raíz de datos | `comun/rutas.py` es la única fuente. `CLIMATE3D_DATOS` la sobreescribe; si no está definida se usa el valor histórico del proyecto |
+| Raíz de datos | `comun/rutas.py` es la única fuente. `CLIMATE3D_DATOS` la sobreescribe (sólo si su unidad existe en esta PC); si no, manda el `config.json` y, sin él, `<repo>/.datos-climate3d` |
 | Rutas de repo | `RAIZ` apunta a la raíz del repositorio (`comun/` está un nivel por debajo) |
 | Bootstrap de imports | Los módulos no forman un paquete: cada script agrega a `sys.path` sólo las carpetas que importa |
 | Frontera de red | `comun/` no importa `requests`, `urllib` ni `cdsapi`; si falta un dato, quien lo necesite nombra el comando de `descargar/` |

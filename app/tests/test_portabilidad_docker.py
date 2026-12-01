@@ -207,6 +207,14 @@ class ElPrimerArranque(unittest.TestCase):
         # En esta PC la config apunta a E: y existe: no se cambia por el default.
         self.assertIn("Test-Path -LiteralPath $config.datos", self.texto)
 
+    def test_ignora_variables_de_entorno_de_otra_pc(self) -> None:
+        # `CLIMATE3D_DATOS=D:\Dataset era` a nivel de máquina le ganaba a todo y la
+        # descarga moría al crear 'D:\'. Si la raíz de datos del entorno está en una
+        # unidad inexistente, se ignora todo el juego `CLIMATE3D_*`.
+        self.assertIn("$datosMuerto", self.texto)
+        self.assertIn("es de la configuracion de otra PC", self.texto)
+        self.assertIn('Remove-Item "Env:$varRaiz"', self.texto)
+
     def test_dice_de_donde_sale_la_carpeta(self) -> None:
         # "¿por qué me muestra el disco D?" tiene que responderse desde el
         # asistente: default, config o variable de entorno.
