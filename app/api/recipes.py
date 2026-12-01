@@ -2557,6 +2557,24 @@ _PRODUCTOS_NISAR = (
 )
 
 
+def _args_catastro(params: dict[str, Any]) -> list[str]:
+    """Banderas del catastro para el render: la capa y el mínimo de pérdida.
+
+    El mínimo viaja sólo cuando la capa está encendida y el valor es positivo:
+    `catastro_min_ha` sin `catastro` no tiene a qué aplicarse.
+    """
+    if not params.get("catastro"):
+        return []
+    args = ["--catastro"]
+    try:
+        min_ha = max(0.0, float(params.get("catastro_min_ha") or 0.0))
+    except (TypeError, ValueError):
+        min_ha = 0.0
+    if min_ha > 0:
+        args.extend(["--catastro-min-ha", f"{min_ha:g}"])
+    return args
+
+
 def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     """Plan del visor: descarga la/s escena/s y corre el producto elegido.
 
@@ -2876,8 +2894,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                         else []
                     ),
                     # La capa Catastro del visor activa los límites y el número de
-                    # parcela del SNC sobre el mapa de pérdida.
-                    *(["--catastro"] if params.get("catastro") else []),
+                    # parcela del SNC sobre el mapa de pérdida. El check "Solo
+                    # parcelas con pérdida" agrega el mínimo en hectáreas.
+                    *_args_catastro(params),
                     # El panel de indices viaja con la verificacion optica: si
                     # el usuario ya paga Sentinel-2, que se vea NDVI/NDBI/NDWI.
                     *(["--indices", str(work / "nisar_cambio_indices.png")]

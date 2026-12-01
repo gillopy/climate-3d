@@ -503,6 +503,89 @@ class RenderNisar(unittest.TestCase):
             )
             self.assertEqual(meta_limpio["catastro"]["parcelas"], 0)
 
+    def test_el_minimo_de_perdida_filtra_las_parcelas_del_render(self):
+        """El check "Solo parcelas con perdida" tiene que llegar al render.
+
+        El visor manda `catastro_min_ha`; antes nadie lo leia y el control no
+        hacia nada. La parcela del fixture pierde 200 ha sobre 1.600 ha, asi que
+        un minimo de 100 la deja pasar y uno de 1.000 la descarta.
+        """
+        from pyproj import Transformer
+
+        from app.api import catastro
+        from app.tests.test_catastro import _cuadrado, _escribir_dbf, _escribir_shp, _fila
+
+        with tempfile.TemporaryDirectory() as carpeta:
+            tmp = Path(carpeta)
+            fixture = tmp / "fixture.py"
+            fixture.write_text(FIXTURE, encoding="utf-8")
+            antes = tmp / (
+                "NISAR_L2_PR_GCOV_033_082_D_101_2005_DHDH_A_"
+                "20261017T214920_20261017T214955_P05023_N_F_J_001.h5"
+            )
+            despues = tmp / (
+                "NISAR_L2_PR_GCOV_034_082_D_101_2005_DHDH_A_"
+                "20261029T214921_20261029T214955_P05036_N_F_J_001.h5"
+            )
+            for ruta, modo in ((antes, "base"), (despues, "perdida")):
+                creado = subprocess.run(
+                    [str(python_repo()), str(fixture), str(ruta), modo],
+                    capture_output=True,
+                    text=True,
+                    cwd=str(RAIZ),
+                )
+                self.assertEqual(creado.returncode, 0, creado.stderr)
+                bbox = creado.stdout.strip().splitlines()[-1]
+
+            proyeccion = Transformer.from_crs("EPSG:4326", "EPSG:32721", always_xy=True)
+            cx, cy = proyeccion.transform(-58.4, -23.4)
+            registros = [
+                (
+                    _cuadrado(cx - 2000, cy - 1500, 4000),
+                    _fila("B01171346022", padron=823, finca="9033"),
+                )
+            ]
+            base = tmp / "snc"
+            _escribir_shp(base, registros)
+            _escribir_dbf(base, [fila for _, fila in registros])
+            indice = tmp / "catastro.sqlite3"
+            catastro.construir_indice(base.with_suffix(".shp"), indice)
+
+            def correr(nombre: str, *extra: str) -> tuple[str, dict]:
+                salida = tmp / nombre
+                corrida = subprocess.run(
+                    [
+                        str(python_repo()),
+                        "prototipos/nisar_cambio.py",
+                        "--antes", str(antes),
+                        "--despues", str(despues),
+                        "--bbox", bbox,
+                        "--px", "900",
+                        "--modo", "mascara",
+                        "--umbral", "3",
+                        "--hv-min", "-30",
+                        "--bosque", "hv",
+                        "--mmu-ha", "0.5",
+                        "--out", str(salida),
+                        "--catastro",
+                        "--catastro-indice", str(indice),
+                        *extra,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    cwd=str(RAIZ),
+                )
+                self.assertEqual(corrida.returncode, 0, corrida.stdout + corrida.stderr)
+                meta = json.loads(salida.with_suffix(".json").read_text(encoding="utf-8"))
+                return corrida.stdout, meta
+
+            _, debajo = correr("debajo.png", "--catastro-min-ha", "100")
+            self.assertEqual(debajo["catastro"]["parcelas"], 1)
+
+            salida, arriba = correr("arriba.png", "--catastro-min-ha", "1000")
+            self.assertEqual(arriba["catastro"]["parcelas"], 0)
+            self.assertIn("catastro: 0 parcelas en la caja", salida)
+
     def test_cambio_normaliza_el_corrimiento_del_par(self):
         """Una segunda escena 3 dB mas oscura, sin deforestacion, no es perdida.
 
@@ -1138,6 +1221,54 @@ class RenderNisar(unittest.TestCase):
             self.assertEqual(datos["granulo"], granulo)
             self.assertEqual(datos["bytes"], 10_000_001)
             self.assertEqual(Path(datos["ruta"]), destino)
+
+
+class ElPlanDelRender(unittest.TestCase):
+    """El visor manda el umbral; la receta tiene que convertirlo en banderas.
+
+    El defecto real: `catastro_min_ha` viajaba en `params` y `_nisar_render` lo
+    tiraba, así que el check "Solo parcelas con pérdida" no filtraba nada.
+    """
+
+    def setUp(self) -> None:
+        from app.api import recipes
+
+        self.recipes = recipes
+
+    def test_sin_capa_no_manda_nada(self) -> None:
+        self.assertEqual(self.recipes._args_catastro({}), [])
+        # Un umbral sin la capa encendida no tiene a qué aplicarse.
+        self.assertEqual(self.recipes._args_catastro({"catastro_min_ha": 2.5}), [])
+
+    def test_la_capa_sola_activa_las_parcelas(self) -> None:
+        self.assertEqual(self.recipes._args_catastro({"catastro": True}), ["--catastro"])
+
+    def test_el_minimo_viaja_como_bandera(self) -> None:
+        self.assertEqual(
+            self.recipes._args_catastro({"catastro": True, "catastro_min_ha": 2.5}),
+            ["--catastro", "--catastro-min-ha", "2.5"],
+        )
+        # Cero y vacío dibujan todas: no se agrega la bandera.
+        for valor in (0, "0", "", None):
+            with self.subTest(valor=valor):
+                self.assertEqual(
+                    self.recipes._args_catastro({"catastro": True, "catastro_min_ha": valor}),
+                    ["--catastro"],
+                )
+
+    def test_un_valor_basura_no_rompe_el_plan(self) -> None:
+        self.assertEqual(
+            self.recipes._args_catastro({"catastro": True, "catastro_min_ha": "dos"}),
+            ["--catastro"],
+        )
+
+    def test_la_receta_usa_esas_banderas(self) -> None:
+        # El defecto original fue justamente el cableado: el valor existía y la
+        # receta no lo usaba. Sin esto, borrar la llamada no rompe nada más.
+        import inspect
+
+        fuente = inspect.getsource(self.recipes._nisar_render)
+        self.assertIn("_args_catastro(params)", fuente)
 
 
 if __name__ == "__main__":

@@ -370,6 +370,7 @@ def _parcelas_dibujo(
     xs: np.ndarray,
     ys: np.ndarray,
     perdida: np.ndarray,
+    min_ha: float = 0.0,
 ) -> list[dict]:
     """Parcelas del SNC dentro del recorte, con la pérdida que cae adentro.
 
@@ -377,6 +378,10 @@ def _parcelas_dibujo(
     dentro de cada parcela (shapely, vectorizado). La etiqueta va sobre el centro
     de la perdida de esa parcela, no sobre el centro del predio: el numero tiene
     que quedar pegado a la mancha roja que explica.
+
+    ``min_ha`` es el filtro del visor ("Solo parcelas con perdida"): descarta las
+    que pierden menos que ese minimo, incluidas las que no pierden nada y por eso
+    se dibujan en gris.
     """
     import catastro as catastro_snc
     from pyproj import Transformer
@@ -431,6 +436,8 @@ def _parcelas_dibujo(
                 if pixeles:
                     centro_perdida = _centro_perdida(malla_x, malla_y, dentro)
         perdida_ha = pixeles * mpp_x * mpp_y / 10_000.0
+        if perdida_ha < min_ha:
+            continue
         area_ha = parcela.area_m2 / 10_000.0
         fraccion = perdida_ha / area_ha if area_ha > 0 else 0.0
         anillos = _anillos_grados(parcela.geometry)
@@ -478,6 +485,7 @@ def _parcelas_dibujo(
     print(
         f"catastro: {len(dibujo)} parcelas en la caja, "
         f"{con_perdida} con perdida adentro"
+        + (f" (minimo {min_ha:g} ha)" if min_ha > 0 else "")
     )
     return dibujo
 
@@ -906,6 +914,12 @@ def main() -> int:
         "--catastro-indice",
         default=None,
         help="indice SQLite del catastro (por defecto, el de la raiz de medios)",
+    )
+    ap.add_argument(
+        "--catastro-min-ha",
+        type=float,
+        default=0.0,
+        help="solo dibujar parcelas que pierdan al menos esta superficie en ha (0 = todas)",
     )
     ap.add_argument(
         "--confirmar-temporal",
@@ -2069,6 +2083,7 @@ def main() -> int:
                     xs=xs,
                     ys=ys,
                     perdida=perdida,
+                    min_ha=args.catastro_min_ha,
                 )
             except Exception as exc:  # noqa: BLE001 - el mapa no depende del catastro
                 print(f"aviso: no pude dibujar el catastro ({type(exc).__name__}: {exc})")
