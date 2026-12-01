@@ -23,12 +23,17 @@ configuración → default de la plataforma**.
   conserva porque el asistente la guardó en el archivo de configuración; si no,
   se elige una vez al arrancar.
 
+Una ruta guardada **en una unidad que no existe** (``D:\\Dataset era`` en una PC sin
+``D:``, por ejemplo una configuración copiada de otra máquina) no se usa: se cae al
+default. Si no, el pipeline intenta crear carpetas en una unidad inexistente y todo
+render muere con ``FileNotFoundError: [WinError 3] ... 'D:\\'``.
+
 ``CLIMATE3D_EXTRA_DIRS`` agrega ubicaciones alternativas separadas por ``os.pathsep``.
 
 La consola del archivo también sirve para el asistente de arranque::
 
     .venv\\Scripts\\python.exe comun\\rutas.py --show
-    .venv\\Scripts\\python.exe comun\\rutas.py --datos "D:\\climate3d" --media "D:\\climate3d\\.media"
+    .venv\\Scripts\\python.exe comun\\rutas.py --datos "C:\\climate3d" --media "C:\\climate3d\\.media"
 """
 from __future__ import annotations
 
@@ -81,6 +86,33 @@ def _entorno(entorno: Mapping[str, str] | None) -> Mapping[str, str]:
 
 def _plataforma(plataforma: str | None) -> str:
     return os.name if plataforma is None else plataforma
+
+
+def _unidad_existe(ancla: str) -> bool:
+    """True si la unidad/raíz ``ancla`` (``D:\\\\``, ``/``) existe en esta máquina.
+
+    Una ruta relativa no tiene ancla: se considera utilizable. Se aísla en su propia
+    función para poder simular "otra PC sin disco D" en las pruebas.
+    """
+    if not ancla:
+        return True
+    try:
+        return Path(ancla).exists()
+    except OSError:
+        return False
+
+
+def _ruta_utilizable(texto: str) -> Path | None:
+    """La ruta guardada, o ``None`` si su unidad no existe en esta máquina.
+
+    Una configuración copiada de otra PC (``D:\\Dataset era`` en un equipo sin ``D:``)
+    no puede ganarle al default: usarla hacía que ``descargar_goes.py`` muriera con
+    ``FileNotFoundError`` al crear ``D:\\Dataset era\\goes_c13_g19``.
+    """
+    ruta = Path(texto).expanduser()
+    if not _unidad_existe(ruta.anchor):
+        return None
+    return ruta
 
 
 # --- configuración persistida ---------------------------------------------
@@ -190,14 +222,17 @@ def raiz_datos(
 
     Sin ninguna de las dos se usa ``ruta_por_defecto``. No hay fallback a rutas
     históricas: una carpeta del autor que exista en la máquina no puede ganarle a
-    la configuración del usuario ni al default.
+    la configuración del usuario ni al default. Una ruta guardada en una unidad que
+    no existe (config traída de otra PC) tampoco: se cae al default.
     """
     valor = (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip()
     if valor:
         return Path(valor).expanduser()
     guardado = _config(entorno, config).get("datos")
     if guardado:
-        return Path(guardado).expanduser()
+        util = _ruta_utilizable(guardado)
+        if util is not None:
+            return util
     return ruta_por_defecto(plataforma)
 
 
@@ -213,10 +248,13 @@ def raiz_media(
     valor = (_entorno(entorno).get("CLIMATE3D_MEDIA") or "").strip()
     if valor:
         return Path(valor).expanduser()
-    guardado = _config(entorno, config)
-    if guardado.get("media"):
-        return Path(guardado["media"]).expanduser()
-    return raiz_datos(entorno, None, guardado) / ".media"
+    mapa = _config(entorno, config)
+    guardado = mapa.get("media")
+    if guardado:
+        util = _ruta_utilizable(guardado)
+        if util is not None:
+            return util
+    return raiz_datos(entorno, None, mapa) / ".media"
 
 
 def raiz_nisar(
@@ -234,10 +272,13 @@ def raiz_nisar(
     valor = (_entorno(entorno).get("CLIMATE3D_NISAR") or "").strip()
     if valor:
         return Path(valor).expanduser()
-    guardado = _config(entorno, config)
-    if guardado.get("nisar"):
-        return Path(guardado["nisar"]).expanduser()
-    return raiz_datos(entorno, plataforma, guardado) / "nisar"
+    mapa = _config(entorno, config)
+    guardado = mapa.get("nisar")
+    if guardado:
+        util = _ruta_utilizable(guardado)
+        if util is not None:
+            return util
+    return raiz_datos(entorno, plataforma, mapa) / "nisar"
 
 
 def raiz_catastro(
@@ -255,10 +296,13 @@ def raiz_catastro(
     valor = (_entorno(entorno).get("CLIMATE3D_CATASTRO") or "").strip()
     if valor:
         return Path(valor).expanduser()
-    guardado = _config(entorno, config)
-    if guardado.get("catastro"):
-        return Path(guardado["catastro"]).expanduser()
-    return raiz_datos(entorno, plataforma, guardado) / "catastro"
+    mapa = _config(entorno, config)
+    guardado = mapa.get("catastro")
+    if guardado:
+        util = _ruta_utilizable(guardado)
+        if util is not None:
+            return util
+    return raiz_datos(entorno, plataforma, mapa) / "catastro"
 
 
 def carpetas_extra(
@@ -321,11 +365,13 @@ def origen_datos(entorno: Mapping[str, str] | None = None) -> str:
     """De dónde sale la raíz de datos: ``entorno``, ``config`` o ``default``.
 
     Lo imprime el asistente: si la app muestra una carpeta inesperada, esto dice
-    quién la eligió sin tener que adivinar.
+    quién la eligió sin tener que adivinar. Un ``config`` cuya unidad no existe en
+    esta máquina no cuenta: se reporta ``default`` porque es la que se usa.
     """
     if (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip():
         return "entorno"
-    if _config(entorno, None).get("datos"):
+    guardado = _config(entorno, None).get("datos")
+    if guardado and _ruta_utilizable(guardado) is not None:
         return "config"
     return "default"
 
@@ -337,6 +383,7 @@ def resumen(entorno: Mapping[str, str] | None = None) -> dict[str, str]:
         "default": str(ruta_por_defecto()),
         "origen": origen_datos(entorno),
         "legado": RUTA_LEGADA,
+        "guardado": _config(entorno, None).get("datos", ""),
         "datos": str(raiz_datos(entorno)),
         "salidas": str(raiz_datos(entorno) / "salidas"),
         "media": str(raiz_media(entorno)),

@@ -217,6 +217,25 @@ class ConfigPersistida(unittest.TestCase):
         self.assertEqual(rutas.raiz_datos(), self._default())
         self.assertEqual(rutas.raiz_media(), self._default() / ".media")
 
+    def test_una_config_en_un_disco_que_no_existe_cae_al_default(self) -> None:
+        # Otra PC: config.json con `D:\Dataset era` copiado de una máquina sin D:.
+        # Usar esa ruta hacía que descargar_goes.py muriera con
+        # FileNotFoundError: [WinError 3] ... 'D:\' y el render no encontrara nada.
+        self.archivo.write_text(
+            json.dumps({"datos": r"D:\Dataset era"}), encoding="utf-8"
+        )
+        with mock.patch.object(rutas, "_unidad_existe", return_value=False):
+            self.assertEqual(rutas.raiz_datos(), self._default())
+            self.assertEqual(rutas.raiz_media(), self._default() / ".media")
+            self.assertEqual(rutas.resumen()["origen"], "default")
+
+    def test_una_carpeta_nueva_en_un_disco_real_se_respeta(self) -> None:
+        # Sólo se descarta una ruta cuya *unidad* no existe: si el usuario eligió una
+        # carpeta que todavía no está en un disco real, se la deja y la app la crea.
+        destino = self.base / "todavia-no-existe" / "datos"
+        rutas.guardar_config(datos=destino)
+        self.assertEqual(rutas.raiz_datos(), destino)
+
     def test_guardar_conserva_lo_que_no_se_pregunta(self) -> None:
         rutas.guardar_config(datos=self.base / "datos", nisar=self.base / "nisar")
         rutas.guardar_config(datos=self.base / "datos2")
