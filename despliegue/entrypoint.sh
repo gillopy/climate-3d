@@ -28,6 +28,32 @@ fi
 mkdir -p "$MEDIA" || fallar "no se pudo crear '$MEDIA'. Revisá el volumen /data (DATA_DIR en .env)."
 [ -w "$MEDIA" ] || fallar "'$MEDIA' no es escribible. Borrá esa carpeta y volvé a correr el asistente."
 
+# Catastro: el indice publicado es opcional y no viaja en la imagen. Si hay un
+# catastro.gz en el volumen (o una URL en CLIMATE3D_CATASTRO_URL) se instala una
+# sola vez; despues vive en $MEDIA/catastro y sobrevive al rebuild. Sin el, la
+# app arranca igual y la capa queda apagada: por eso nada de aca es fatal.
+INDICE_CATASTRO="$MEDIA/catastro/catastro.sqlite3"
+if [ ! -f "$INDICE_CATASTRO" ]; then
+    ORIGEN_CATASTRO=""
+    for candidato in "$DATOS/catastro.gz" /app/catastro.gz; do
+        if [ -f "$candidato" ]; then
+            ORIGEN_CATASTRO="$candidato"
+            break
+        fi
+    done
+    if [ -z "$ORIGEN_CATASTRO" ] && [ -n "${CLIMATE3D_CATASTRO_URL:-}" ]; then
+        ORIGEN_CATASTRO="$CLIMATE3D_CATASTRO_URL"
+    fi
+    if [ -n "$ORIGEN_CATASTRO" ]; then
+        printf 'climate3d: instalando el catastro desde %s\n' "$ORIGEN_CATASTRO"
+        if "$CLIMATE3D_PYTHON" /app/app/tools/catastro.py --instalar "$ORIGEN_CATASTRO"; then
+            printf 'climate3d: catastro listo\n'
+        else
+            printf 'climate3d: no se pudo instalar el catastro; el visor arranca igual\n' >&2
+        fi
+    fi
+fi
+
 # Copernicus CDS: ~/.cdsapirc. El archivo nunca viaja en la imagen.
 if [ -n "${CDSAPI_KEY:-}" ]; then
     {

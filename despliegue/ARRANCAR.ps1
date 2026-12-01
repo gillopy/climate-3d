@@ -378,7 +378,7 @@ Ok ("configuracion guardada en {0}" -f $efectivo.config)
 # la app arranca igual y la capa queda apagada.
 
 $indiceCatastro = Join-Path $media 'catastro\catastro.sqlite3'
-if (-not $SinInstalar -and -not (Test-Path -LiteralPath $indiceCatastro)) {
+if (-not $SinInstalar -and -not $SoloConfigurar -and -not (Test-Path -LiteralPath $indiceCatastro)) {
     $publicado = $null
     $candidatos = @(
         (Join-Path $raizRepo 'catastro.gz'),

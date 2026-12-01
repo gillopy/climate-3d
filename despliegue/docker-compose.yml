@@ -29,6 +29,9 @@ services:
       # viven en tu disco, no en la imagen. Sobreviven a un rebuild.
       # Sin DATA_DIR se usa una carpeta al lado del repo: sirve para probar sin
       # configurar nada. Con volumen propio, setea DATA_DIR en el entorno.
+      # Catastro opcional: dejá `catastro.gz` dentro de DATA_DIR y el entrypoint lo
+      # instala en `.media/catastro` la primera vez (o poné CLIMATE3D_CATASTRO_URL
+      # en el .env y lo baja solo).
       - "${DATA_DIR:-../.datos-climate3d}:/data"
     restart: unless-stopped
     stop_grace_period: 30s

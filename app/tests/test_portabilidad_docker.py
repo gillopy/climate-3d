@@ -301,6 +301,70 @@ class ElCatastroEnElContenedor(unittest.TestCase):
         )
 
 
+class ElCatastroDelLanzadorEstaAtado(unittest.TestCase):
+    """El bloque puede desaparecer sin que nada falle si no se fija el cableado.
+
+    Las pruebas de arriba miran que el texto exista; éstas atan lo que de verdad
+    hace: el guard, el intérprete, el destino y la restauración de la variable.
+    """
+
+    def setUp(self) -> None:
+        self.texto = (DESPLIEGUE / "ARRANCAR.ps1").read_text(encoding="utf-8")
+        self.bloque = self.texto[
+            self.texto.index("# --- catastro") : self.texto.index("# --- [2/4]")
+        ]
+
+    def test_no_reinstala_cuando_el_indice_ya_esta(self) -> None:
+        self.assertRegex(
+            self.bloque,
+            r"if \(-not \$SinInstalar -and -not \$SoloConfigurar"
+            r" -and -not \(Test-Path -LiteralPath \$indiceCatastro\)\)",
+        )
+
+    def test_instala_con_el_python_del_repo_sobre_el_media_de_la_raiz(self) -> None:
+        self.assertIn("$env:CLIMATE3D_MEDIA = $media", self.bloque)
+        self.assertIn("$env:CLIMATE3D_MEDIA = $mediaAnterior", self.bloque)
+        self.assertIn("finally", self.bloque)
+        self.assertRegex(
+            self.bloque,
+            r"&\s+\$python\s+\(Join-Path \$raizRepo 'app\\tools\\catastro\.py'\)"
+            r"\s+--instalar \$publicado",
+        )
+
+    def test_el_origen_puede_ser_una_url(self) -> None:
+        self.assertIn("CLIMATE3D_CATASTRO_URL", self.bloque)
+
+    def test_el_indice_vive_donde_la_api_lo_lee(self) -> None:
+        # La app lo resuelve por CLIMATE3D_MEDIA (app/api/catastro.py:ruta_indice).
+        self.assertIn("'catastro\\catastro.sqlite3'", self.bloque)
+        self.assertIn("$env:CLIMATE3D_MEDIA = $efectivo.media", self.texto)
+
+    def test_la_carpeta_de_datos_del_repo_no_versiona_el_indice(self) -> None:
+        ignorados = (RAIZ / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("/.datos-climate3d/", ignorados)
+
+
+class ElCatastroDelContenedorEstaAtado(unittest.TestCase):
+    def setUp(self) -> None:
+        self.texto = (DESPLIEGUE / "entrypoint.sh").read_text(encoding="utf-8")
+        self.bloque = self.texto[
+            self.texto.index("# Catastro:") : self.texto.index("# Copernicus CDS")
+        ]
+
+    def test_no_reinstala_cuando_el_indice_ya_esta(self) -> None:
+        self.assertIn('INDICE_CATASTRO="$MEDIA/catastro/catastro.sqlite3"', self.bloque)
+        self.assertIn('if [ ! -f "$INDICE_CATASTRO" ]; then', self.bloque)
+
+    def test_busca_el_gz_en_el_volumen_y_en_la_raiz_de_la_imagen(self) -> None:
+        self.assertIn(
+            'for candidato in "$DATOS/catastro.gz" /app/catastro.gz; do', self.bloque
+        )
+
+    def test_nada_del_bloque_es_fatal(self) -> None:
+        self.assertNotIn("fallar", self.bloque)
+        self.assertNotIn("exit ", self.bloque)
+
+
 class ElIndiceNoSeVersiona(unittest.TestCase):
     def test_el_indice_publicado_esta_ignorado(self) -> None:
         # 125 MB en git: push rechazado o un repo que nadie quiere clonar.

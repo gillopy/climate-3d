@@ -34,6 +34,19 @@ cuatro cosas y levanta la consola en **http://127.0.0.1:8000**:
 Las claves quedan en `%LOCALAPPDATA%\climate3d\credenciales.json`, **fuera del
 repo**, y se exportan al proceso: los scripts del pipeline las heredan.
 
+### Catastro (opcional)
+
+El shapefile del catastro del SNC (1,8 GB) no viaja en el repo. El índice ya
+armado sí: dejá `catastro.gz` en la raíz del repo (o en `despliegue\`) y el
+lanzador lo instala solo la primera vez. Si no está, la app arranca igual y el
+panel de catastro queda apagado.
+
+En Docker, dejá el mismo `catastro.gz` dentro de la carpeta `DATA_DIR` (el
+volumen `/data`): el contenedor lo instala al arrancar.
+
+Para generarlo una vez: `app\tools\catastro.py --exportar` deja `catastro.gz` y
+su `.sha256` (318 MB → 125 MB).
+
 ## Opción 2 — Docker
 
 Doble clic en **`ARRANCAR-DOCKER.bat`**. Verifica Docker, carga
