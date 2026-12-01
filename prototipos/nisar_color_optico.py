@@ -80,7 +80,17 @@ def main() -> int:
         f"{len(usados)} item(s): {nubes_txt}",
         f"mediana de reflectancia · estirado 2-98% · {mpp:.0f} m/px",
     ]
-    ancho, alto = nisar.guardar(rgb, salida, lineas, mpp, int(args.px))
+    # Sin pie: esta imagen se compara pixel a pixel con el radar del mismo job,
+    # y una banda de texto al final le cambia el alto (62 px) y la desalinea.
+    ancho, alto = nisar.guardar(
+        rgb,
+        salida,
+        lineas,
+        mpp,
+        int(args.px),
+        pie=False,
+        sello=f"S2 {args.fecha[:10]} · {len(usados)} escena(s)",
+    )
     print(f"listo: {salida} ({ancho}x{alto} px)")
     return 0
 

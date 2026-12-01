@@ -236,6 +236,19 @@ if ($LASTEXITCODE -ne 0) {
 }
 Ok 'la configuración es válida.'
 
+# El sello del commit se hornea al compilar, y acá el que compila es el `compose
+# up` de más abajo cuando no hay imagen. Sin exportarlo antes, la imagen quedaba
+# "desconocido" y ARRANCAR-DOCKER.bat después la rechazaba (fail closed): el
+# arranque documentado en docs/DOCKER.md se autobloqueaba.
+$sello = 'local'
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $commit = & git -C (Split-Path -Parent $raiz) rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($commit)) {
+        $sello = "$commit".Trim()
+    }
+}
+$env:CLIMATE3D_COMMIT = $sello
+
 if ($SoloConfigurar) {
     Write-Host "`nListo: configuré .env. Para levantar la app: docker compose up -d" -ForegroundColor Green
     exit 0

@@ -2943,13 +2943,18 @@ input[type="range"]:disabled {
   cursor: pointer;
 }
 
-.nisar__tool:hover {
+.nisar__tool:hover:not(:disabled) {
   background: var(--obsidian);
   color: var(--mist);
 }
 
+.nisar__tool:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
 .nisar__tool--on,
-.nisar__tool--on:hover {
+.nisar__tool--on:hover:not(:disabled) {
   background: rgba(245, 165, 36, 0.16);
   color: #ffc35c;
 }
@@ -3099,23 +3104,90 @@ input[type="range"]:disabled {
   grid-column: 1 / -1;
 }
 
-/* Check de color real: mismo bloque que un filtro, pero en una linea legible. */
-.nisar__filtros label.nisar__check {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
+/* Fila de check compacta: etiqueta corta y ayuda en un solo renglon.
+   Los contenedores declaran `.nisar__X label` (especificidad 0,1,1) con flex en
+   columna, 9 px y mayusculas; por eso cada prefijo va compuesto y no suelto. */
+.nisar__check-item,
+.nisar__filtros label.nisar__check-item,
+.nisar__render-ctrl label.nisar__check-item {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mist);
   font-family: var(--sans);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
-  color: var(--mist);
   cursor: pointer;
 }
 
-.nisar__filtros label.nisar__check input {
-  margin: 0;
-  flex: none;
+/* Hover: solo se aclara el texto, sin fondo ni borde. */
+.nisar__check-item:hover {
+  background: transparent;
+  color: var(--paper);
+}
+
+.nisar__check-item:has(input:focus-visible) {
+  outline: 1px solid var(--iris-line);
+  outline-offset: 1px;
+}
+
+/* El tilde queda sobre la primera linea del texto, no centrado. */
+.nisar__check-item input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--iris);
+  cursor: pointer;
+}
+
+.nisar__check-item:has(input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Etiqueta y ayuda comparten renglon: la ayuda se corta con elipsis. */
+.nisar__check-txt {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nisar__check-lbl {
+  flex: 0 0 auto;
+  color: var(--paper);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nisar__check-help {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ash);
+  font-size: 10.5px;
+  line-height: 1.4;
+  opacity: 0.6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Los filtros que hospedan checks se aprietan: no son tarjetas. */
+.nisar__filtros:has(.nisar__check-item) {
+  gap: 4px;
 }
 
 .nisar__filtros .btn {
@@ -4728,22 +4800,91 @@ form,
   white-space: nowrap;
 }
 
+/* Tira unica flotante de capas: sin marco, fondo translucido y blur.
+   30px de alto total = 24px de control + 3px de aire arriba y abajo. */
 .nisar__capas {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
+  gap: 4px;
   max-width: 100%;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  background: rgba(15, 16, 17, 0.94);
-  backdrop-filter: blur(8px);
+  margin-left: auto;
+  padding: 3px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(12, 13, 15, 0.72);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* Control segmentado: los tres mapas base comparten un track comun. */
+.nisar__seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  border-radius: var(--r-xs);
+  background: var(--obsidian);
+  overflow: hidden;
+}
+
+/* Divisor de 1px entre grupos de la tira. */
+.nisar__capas-sep {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+}
+
+/* Chip de toggle: parece boton, pero adentro vive el checkbox real oculto. */
+.nisar__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-xs);
+  color: var(--ash);
+  font-family: var(--narrow);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.nisar__chip svg {
+  flex: 0 0 auto;
+}
+
+.nisar__chip:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--mist);
+}
+
+.nisar__chip:has(input:checked) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--mist);
+}
+
+.nisar__chip:has(input:focus-visible) {
+  outline: 1px solid var(--iris-line);
+  outline-offset: 1px;
+}
+
+.nisar__chip:has(input:disabled) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nisar__chip:has(input:disabled):hover {
+  background: transparent;
+  color: var(--ash);
 }
 
 .nisar__capa-btn {
-  height: 26px;
+  height: 24px;
   padding: 0 9px;
   border: 0;
   border-radius: var(--r-xs);
@@ -4755,17 +4896,30 @@ form,
   letter-spacing: 0.08em;
   text-transform: uppercase;
   cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.nisar__seg .nisar__capa-btn {
+  border-radius: 0;
 }
 
 .nisar__capa-btn:hover {
-  background: var(--obsidian);
+  background: var(--slate);
   color: var(--paper);
 }
 
+/* Activo: relleno tenue, sin borde propio. */
 .nisar__capa-btn--on {
-  background: var(--iris-soft);
-  color: var(--iris-hi);
-  box-shadow: inset 0 0 0 1px var(--iris-line);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--mist);
+  box-shadow: none;
+}
+
+/* El relleno de las huellas es invisible pero tiene que seguir recibiendo el
+   clic: en SVG pointer-events: auto solo cuenta lo pintado y dejaria clickeable
+   nada mas que el trazo. */
+.leaflet-overlay-pane path.nisar__huella {
+  pointer-events: all;
 }
 
 /* --- Capas ambientales (WDPA, LandMark, RESOLVE) sobre el mapa NISAR --- */
@@ -4869,6 +5023,54 @@ form,
   color: var(--fog);
   font-size: 10.5px;
   line-height: 1.45;
+}
+
+/* Primera fila del panel: el opt-in de dibujo, no una capa mas. */
+.capas-amb__dibujar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.capas-amb__dibujar:hover {
+  background: var(--obsidian);
+}
+
+.capas-amb__dibujar:has(input:focus-visible) {
+  outline: 1px solid var(--iris-line);
+  outline-offset: -1px;
+}
+
+.capas-amb__dibujar input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin: 2px 0 0;
+  accent-color: var(--iris);
+  cursor: pointer;
+}
+
+.capas-amb__dibujar-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.capas-amb__dibujar-lbl {
+  color: var(--mist);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.capas-amb__dibujar-ayuda {
+  color: var(--fog);
+  font-size: 10.5px;
+  line-height: 1.35;
 }
 
 .capas-amb__fallo {
@@ -5243,6 +5445,50 @@ form,
   gap: 6px;
 }
 
+/* Minimo de perdida por parcela (hectareas) para el render con catastro. */
+.catastro__minimo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.catastro__minimo label {
+  font-family: var(--narrow);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ash);
+}
+
+.catastro__minimo input {
+  width: 74px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  background: var(--obsidian);
+  color: var(--paper);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.catastro__minimo input:focus-visible {
+  border-color: var(--iris-line);
+  outline: none;
+}
+
+.catastro__minimo input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.catastro__minimo span {
+  color: var(--fog);
+  font-size: 10px;
+}
+
 .catastro__resumen {
   margin: 2px 0 0;
   color: var(--mist);
@@ -5359,6 +5605,7 @@ form,
 .nisar__roi-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

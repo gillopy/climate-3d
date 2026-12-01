@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -73,6 +73,8 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 
 import nisar  # noqa: E402
+import agua  # noqa: E402
+import cambio_serie  # noqa: E402
 import hls  # noqa: E402
 import optico  # noqa: E402
 import sentinel2  # noqa: E402
@@ -132,6 +134,212 @@ def _guardar_panel(
     ruta.parent.mkdir(parents=True, exist_ok=True)
     imagen.save(ruta, "PNG", optimize=True)
     return ruta
+
+
+# Seleccion del proveedor optico en modo `auto`: fecha, resolucion y nubes se
+# comparan en la misma escala, en "dias equivalentes". 10 m cuesta 1,2 dias y
+# 30 m cuesta 3,6, asi que un Sentinel-2 a 2 dias le gana a un HLS del mismo dia
+# y a 3 dias pierde. Sin este criterio, `auto` elegia por fecha y descartaba los
+# 10 m por una diferencia que no cambia el color.
+PESO_DIA = 1.0
+PESO_METRO = 0.12
+PESO_NUBE = 0.05
+
+#: Caida de NDVI que se exige a una candidata (sin senal de radar). La
+#: confirmacion se conforma con `--dndvi`; una candidata no tiene respaldo
+#: estructural, asi que sin una caida mayor solo pinta estacionalidad.
+DNDVI_CANDIDATA = 0.30
+
+
+def _dias_de(item, fecha) -> float:
+    """Dias entre la escena y la fecha pedida; infinito si no declara fecha."""
+    momento = getattr(item, "datetime", None)
+    if momento is None:
+        return float("inf")
+    return float(abs((momento.date() - fecha).days))
+
+
+def _puntaje(dias: float, nubes: float, mpp: float) -> float:
+    """Costo de una escena optica; menos es mejor.
+
+    La resolucion pesa como dias equivalentes para compararla con la cercania
+    temporal en la misma unidad, y la nubosidad como fraccion de dia: 40 % de
+    nubes cuesta 2 dias.
+    """
+    return dias * PESO_DIA + mpp * PESO_METRO + nubes * PESO_NUBE
+
+
+def _misma_pasada(a, b) -> bool:
+    """Misma orbita: mismo dia y hora, distinta tile.
+
+    La caja del visor es grande y cruza 2-3 tiles de la pasada. El color real
+    tiene que componerlas juntas: con una sola, media imagen queda vacia y la
+    costura del borde de tile aparece en el medio, como si el optico estuviera
+    en otra zona.
+    """
+    hora_a = getattr(a, "datetime", None)
+    hora_b = getattr(b, "datetime", None)
+    if hora_a is None or hora_b is None:
+        return a is b
+    return abs(hora_a - hora_b) <= timedelta(hours=1)
+
+
+def _nubes_pasada(items) -> float:
+    """Nubosidad media de una pasada; 100 si no declara.
+
+    Se promedia en vez de tomar el minimo: una sola tile limpia no hace limpia
+    a la pasada, y el NDVI y el color tienen que puntuar con la misma cuenta.
+    """
+    valores = [
+        float(getattr(item, "properties", {}).get("eo:cloud_cover", 100.0))
+        for item in items
+    ]
+    return sum(valores) / max(1, len(valores))
+
+
+def _perdida_ndvi(ndvi_pre, ndvi_post, pre_bosque, ndvi_bosque: float, dndvi: float):
+    """Caida de NDVI que cuenta como perdida de bosque.
+
+    Exige que el pixel fuera bosque segun el radar (`pre_bosque`). El NDVI del
+    "antes" incluye cultivos verdes que en el "despues" estan cosechados: caen
+    igual que un desmonte. Sin esta puerta, el par enero/noviembre del Este
+    pintaba 50.911 ha de perdida optica; con ella quedan 4.199.
+    """
+    return (
+        np.isfinite(ndvi_pre)
+        & np.isfinite(ndvi_post)
+        & pre_bosque
+        & (ndvi_pre >= float(ndvi_bosque))
+        & ((ndvi_post - ndvi_pre) <= -float(dndvi))
+    )
+
+
+def _es_candidata(perdida_optica, corroborado_radar, ndvi_pre, ndvi_post, dndvi_candidata: float):
+    """Perdida optica sin radar que igual se pinta.
+
+    Una candidata no tiene respaldo estructural, asi que se le exige una caida
+    mayor que a la confirmacion: con el umbral de confirmacion pintaba 3.790 ha
+    de estacionalidad en el par enero/noviembre del Este.
+    """
+    return (
+        perdida_optica
+        & ~corroborado_radar
+        & ((ndvi_post - ndvi_pre) <= -float(dndvi_candidata))
+    )
+
+
+def _pasada_mas_completa(items, fecha):
+    """Tiles de UNA sola orbita: la que mas cubre la caja.
+
+    `buscar_items` ordena por nubosidad global, asi que dentro del limite de
+    items mezcla tiles de dias distintos. Componer dos fechas en la misma
+    mediana cambia el indice, y el tile que queda afuera deja un rectangulo
+    negro en la esquina. Se agrupa por pasada (mismo dia y hora, ver
+    `_misma_pasada`) y se elige la que trae mas tiles; a igualdad, la mas
+    cercana a la fecha pedida y despues la mas limpia.
+    """
+    grupos: list[list] = []
+    for item in items:
+        for grupo in grupos:
+            if _misma_pasada(grupo[0], item):
+                grupo.append(item)
+                break
+        else:
+            grupos.append([item])
+    if not grupos:
+        return items
+
+    def clave(lote):
+        return (-len(lote), _dias_de(lote[0], fecha), _nubes_pasada(lote))
+
+    return min(grupos, key=clave)
+
+
+def _candidatos_opticos(
+    fecha,
+    proveedores,
+    buscar,
+    max_items: int,
+    solo: str | None = None,
+    pareja: str | None = None,
+) -> tuple[list[tuple], list[str]]:
+    """Proveedores que cubren la fecha, puntuados de mejor a peor.
+
+    Con `pareja`, el proveedor tiene que cubrir las DOS fechas: elegir por una
+    sola y forzar la otra deja el par mezclando sensores (30 m de HLS con 10 m
+    de Sentinel-2 corre el NDVI ~0,3 justo por el cambio de sensor). Por eso la
+    pareja descarta al que no la tiene y su cercania suma al puntaje: uno que la
+    cubre con una fecha malisima no le gana a uno parejo.
+
+    `buscar` es la busqueda memoizada por proveedor y fecha; devuelve
+    ``(candidatos, motivos)`` donde cada candidato es
+    ``(puntaje, nombre, modulo, kwargs, items)`` con los items de `fecha`.
+    """
+    fecha_texto = fecha.isoformat()
+    fecha_par = (
+        datetime.strptime(pareja[:10], "%Y-%m-%d").date() if pareja else None
+    )
+    motivos: list[str] = []
+    candidatos: list[tuple] = []
+    for nombre, modulo, sensor, mpp in proveedores:
+        if solo and nombre != solo:
+            continue
+        if not modulo.DISPONIBLE:
+            motivos.append(f"{nombre}: faltan dependencias")
+            continue
+        kwargs = {"sensor": sensor} if sensor else {}
+        # Margen de tiles: la caja cruza 4 y el limite por nubosidad puede
+        # traer escenas de otra fecha en lugar de la cuarta tile de la pasada.
+        maximo = max(int(max_items) * 2, 8)
+        try:
+            items = buscar(nombre, modulo, fecha, kwargs, maximo)
+        except Exception as exc:  # noqa: BLE001 - provider optional
+            motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+            continue
+        if not items:
+            motivos.append(f"sin {nombre} cerca de {fecha_texto}")
+            continue
+        # Una sola pasada: mezclar dias en la mediana cambia el NDVI.
+        items = _pasada_mas_completa(items, fecha)
+        cercano = optico.ordenar_por_cercania(items, fecha)[0]
+        # El compuesto usa varios items: la nubosidad que importa es la de la
+        # pasada completa, no la de una tile limpia.
+        nubes = _nubes_pasada(items)
+        puntaje = _puntaje(_dias_de(cercano, fecha), nubes, mpp)
+        if fecha_par is not None:
+            try:
+                items_par = buscar(nombre, modulo, fecha_par, kwargs, maximo)
+            except Exception as exc:  # noqa: BLE001 - provider optional
+                motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+                continue
+            if not items_par:
+                motivos.append(f"{nombre}: no cubre {pareja[:10]}")
+                continue
+            items_par = _pasada_mas_completa(items_par, fecha_par)
+            cercano_par = optico.ordenar_por_cercania(items_par, fecha_par)[0]
+            puntaje = _puntaje(_dias_de(cercano, fecha), nubes, mpp) + _puntaje(
+                _dias_de(cercano_par, fecha_par), _nubes_pasada(items_par), mpp
+            )
+        candidatos.append((puntaje, nombre, modulo, kwargs, items))
+    candidatos.sort(key=lambda c: c[0])
+    return candidatos, motivos
+
+
+def _px_compuesto(forma) -> int:
+    """Ancho en px del compuesto ``comparar``: dos paneles mas la separacion."""
+    ancho = int(forma[1])
+    separacion = max(6, ancho // 150)
+    return min(4096, 2 * ancho + separacion)
+
+
+def _px_panel(forma) -> int:
+    """Ancho en px de cada panel del compuesto ``comparar``.
+
+    El color real es la capa hermana del panel del barrido: se guarda con este
+    mismo valor para que las dos salgan al mismo tamano y el visor no las
+    reescale distinto.
+    """
+    return max(1, _px_compuesto(forma) // 2)
 
 
 def _ha_texto(hectareas: float) -> str:
@@ -368,7 +576,8 @@ def _guardar_mascara(
         "type": "FeatureCollection",
         "producto": "cambio",
         "clase": "perdida",
-        "epsg_origen": int(epsg),
+        "epsg_origen": 4326,
+        "epsg_raster": int(epsg),
         "mpp": [round(mpp_x, 3), round(mpp_y, 3)],
         "features": [
             {
@@ -399,10 +608,236 @@ def _guardar_mascara(
     }
 
 
+def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
+    """Cambio persistente sobre 3 o más fechas, con fecha de cambio.
+
+    Se apoya en la misma física del par (dB, umbral, bosque por HV), pero la
+    referencia es la mediana de todas las fechas anteriores y la caída tiene que
+    sostenerse. Eso separa desmonte de humedad y de rotación agrícola sin
+    etiquetas.
+    """
+    rutas = [
+        Path(parte.strip())
+        for parte in str(args.serie).replace(",", ";").split(";")
+        if parte.strip()
+    ]
+    if len(rutas) < 3:
+        raise SystemExit("La serie necesita al menos 3 fechas separadas por ';'.")
+    escenas = [nisar.Escena(ruta) for ruta in rutas]
+    try:
+        escenas.sort(key=lambda e: nisar.fecha_orden(e.ruta.stem))
+        claves = {(e.track, e.frame) for e in escenas}
+        if len(claves) != 1:
+            raise SystemExit(f"La serie mezcla track/frame: {sorted(claves)}.")
+        madureces = sorted({e.madurez for e in escenas})
+        if len(madureces) > 1:
+            raise SystemExit(
+                "La serie mezcla madurez (" + ", ".join(madureces) + "): el salto "
+                "puede ser de procesamiento, no del terreno."
+            )
+
+        recortes = [
+            escena.recortar("HV", args.bbox, px, looks_min=looks_min)
+            for escena in escenas
+        ]
+        if not all(nisar.compatibles(recortes[0], otro) for otro in recortes[1:]):
+            raise SystemExit("Las escenas de la serie no comparten grilla.")
+
+        mpp_x = recortes[0].metros_por_px
+        mpp_y = abs(float(recortes[0].ys[-1] - recortes[0].ys[0])) / max(
+            1, len(recortes[0].ys) - 1
+        )
+        ml = max(1, int(args.ml)) if args.ml > 0 else nisar.ventana_para(mpp_x, 50.0, 5)
+
+        potencias = []
+        xs = ys = None
+        for recorte in recortes:
+            datos, xs, ys = nisar.orientar(recorte)
+            if ml > 1:
+                datos = nisar.multilook(datos, ml)
+            potencias.append(datos)
+        db = np.stack([nisar.a_db(potencia) for potencia in potencias])
+        valido = np.stack([np.isfinite(capa) for capa in db])
+
+        agua_mascara, agua_meta = None, {"activa": False}
+        if args.agua or args.agua_natural:
+            agua_mascara, agua_meta = agua.permanente(
+                xs, ys, recortes[0].epsg, mpp_x, args.agua_ruta,
+                natural=args.agua_natural,
+            )
+            if agua_mascara is not None:
+                agua_meta["ha"] = round(
+                    nisar.hectareas(int(agua_mascara.sum()), mpp_x, mpp_y), 1
+                )
+                agua_meta["pct"] = round(100.0 * float(agua_mascara.mean()), 2)
+                print(
+                    f"agua permanente: {agua_meta['ha']:.0f} ha "
+                    f"({agua_meta['pct']:.1f}%) excluidas"
+                )
+
+        umbral = abs(float(args.umbral))
+        fechas_iso = [escena.fecha[:10] for escena in escenas]
+        referencias = [0] * len(escenas)
+        estacional = {
+            "activa": bool(args.estacional),
+            "tolerancia_dias": int(args.estacional_dias),
+            "aplicado": False,
+            "pares": [],
+        }
+        if args.estacional:
+            crudas = cambio_serie.referencias_estacionales(
+                fechas_iso, int(args.estacional_dias)
+            )
+            estacional["pares"] = [
+                {"fecha": fechas_iso[i], "referencia": fechas_iso[crudas[i]]}
+                for i in range(1, len(escenas))
+                if crudas[i] >= 0
+            ]
+            # -1 (sin partner) cae en la primera fecha, que es el modo de siempre.
+            referencias = [0 if indice < 0 else indice for indice in crudas]
+            referencias[0] = 0
+            if estacional["pares"]:
+                estacional["aplicado"] = True
+                print(
+                    f"estacional: {len(estacional['pares'])} de "
+                    f"{len(escenas) - 1} fechas con el mismo mes de otro anio"
+                )
+            else:
+                print(
+                    "aviso: la serie no cubre dos anios con la misma estacion; "
+                    "se mide contra la primera fecha (sin baseline estacional)"
+                )
+        mascara, fecha, _ = cambio_serie.detectar(
+            db, valido, umbral, float(args.hv_min), referencias=referencias
+        )
+        # Coherencia espacial: el mismo 3x3 que el modo par, para que un píxel
+        # aislado de speckle no se convierta en "pérdida persistente".
+        if mascara.any():
+            mascara = nisar.mayoria3(mascara)
+            # Se heredan las fechas originales, no las ya filtradas por mayoría.
+            fecha = cambio_serie.heredar_fecha(mascara, fecha)
+        if agua_mascara is not None:
+            en_agua = int((mascara & agua_mascara).sum())
+            if en_agua:
+                print(f"agua: {en_agua} px de la mascara caian en agua; se descartan")
+            mascara &= ~agua_mascara
+            fecha = np.where(mascara, fecha, -1)
+        # Se cuenta al final, con la máscara definitiva: si no, las hectáreas
+        # por fecha no suman el total y el JSON se contradice.
+        por_fecha = [
+            int((mascara & (fecha == indice)).sum())
+            for indice in range(len(escenas))
+        ]
+        sin_fecha = int((mascara & (fecha < 0)).sum())
+        if sin_fecha:
+            print(
+                f"aviso: {sin_fecha} px en la mascara sin fecha de cambio "
+                "(quedan en gris)"
+            )
+
+        vmin, vmax = nisar.limites(db[-1][np.isfinite(db[-1])])
+        fondo = nisar.paleta("gray", nisar.normalizar(db[-1], vmin, vmax))
+        rgb = np.where(np.isfinite(db[-1])[..., None], fondo, 0)
+        paleta_fecha = np.array(
+            [
+                [222, 138, 58],
+                [205, 35, 35],
+                [150, 45, 160],
+                [45, 95, 205],
+                [36, 178, 187],
+                [210, 200, 60],
+            ],
+            dtype=np.uint8,
+        )
+        for indice in range(1, len(escenas)):
+            rgb[mascara & (fecha == indice)] = paleta_fecha[
+                (indice - 1) % len(paleta_fecha)
+            ]
+
+        perdida_ha = nisar.hectareas(int(mascara.sum()), mpp_x, mpp_y)
+        lineas = [
+            f"NISAR GCOV · cambio por serie · {escenas[0].fecha[:10]} -> "
+            f"{escenas[-1].fecha[:10]}",
+            f"{len(escenas)} fechas · perdida {perdida_ha:.0f} ha · "
+            f"dHV < -{umbral:g} dB persistente · {mpp_x:.0f} m/px · ml {ml}",
+            "color = fecha de cambio · gris = HV de la ultima fecha",
+        ]
+        ancho, alto = nisar.guardar(
+            rgb,
+            salida,
+            lineas,
+            mpp_x,
+            px,
+            epsg=recortes[0].epsg,
+            x0=recortes[0].x0,
+            x1=recortes[0].x1,
+            y0=recortes[0].y0,
+            y1=recortes[0].y1,
+        )
+        meta = {
+            "producto": "serie_cambio",
+            "fechas": [escena.fecha for escena in escenas],
+            "escenas": [escena.ruta.stem for escena in escenas],
+            "track": escenas[0].track,
+            "frame": escenas[0].frame,
+            "madurez": {"fechas": madureces, "mixta": False},
+            "bbox": [float(v) for v in args.bbox.split(",")],
+            "px": [ancho, alto],
+            "epsg": recortes[0].epsg,
+            "mpp": round(mpp_x, 3),
+            "multilook": ml,
+            "umbral_db": umbral,
+            "hv_min_db": float(args.hv_min),
+            "looks_min": looks_min,
+            "looks_mediana": [round(float(r.looks_mediana), 2) for r in recortes],
+            "corrimiento_db": cambio_serie.corrimientos(db, valido, referencias),
+            "estacional": estacional,
+            "agua": agua_meta,
+            "perdida_ha": round(perdida_ha, 1),
+            "sin_fecha_ha": round(nisar.hectareas(sin_fecha, mpp_x, mpp_y), 1),
+            "por_fecha": [
+                {
+                    "fecha": escenas[indice].fecha,
+                    "ha": round(
+                        nisar.hectareas(por_fecha[indice], mpp_x, mpp_y), 1
+                    ),
+                }
+                for indice in range(1, len(escenas))
+            ],
+            "evidencia": {
+                "nivel": "radar_candidate",
+                "explicacion": "persistencia temporal; no es verdad de campo",
+            },
+        }
+        nisar.guardar_json(salida, meta)
+        print(f"serie: {len(escenas)} fechas · perdida {perdida_ha:.0f} ha")
+        print(f"listo: {salida} ({ancho}x{alto} px)")
+        return 0
+    finally:
+        for escena in escenas:
+            escena.cerrar()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--antes", required=True)
-    ap.add_argument("--despues", required=True)
+    ap.add_argument("--antes", default=None)
+    ap.add_argument("--despues", default=None)
+    ap.add_argument(
+        "--serie",
+        default=None,
+        help="rutas .h5 separadas por ';' (minimo 3): detecta cambio persistente y fecha",
+    )
+    ap.add_argument(
+        "--estacional",
+        action="store_true",
+        help="en la serie, medir cada fecha contra el mismo mes de otro anio",
+    )
+    ap.add_argument(
+        "--estacional-dias",
+        type=int,
+        default=30,
+        help="tolerancia en dias para emparejar la estacion (default 30)",
+    )
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=2400)
     ap.add_argument(
@@ -444,9 +879,13 @@ def main() -> int:
     )
     ap.add_argument(
         "--optico",
-        choices=("sentinel2", "hls", "auto"),
+        choices=("sentinel2", "hls", "landsat", "auto"),
         default="sentinel2",
-        help="proveedor óptico para NDVI: Sentinel-2, HLS L30/S30 o auto",
+        help=(
+            "proveedor optico para NDVI y color real: Sentinel-2 (10 m), "
+            "hls (L30/S30), landsat (HLS L30) o auto (resolucion, nubes y "
+            "fecha; exige cubrir las dos fechas del par)"
+        ),
     )
     ap.add_argument(
         "--indices",
@@ -518,6 +957,15 @@ def main() -> int:
         help="caida minima de NDVI para confirmar la perdida",
     )
     ap.add_argument(
+        "--dndvi-candidata",
+        type=float,
+        default=DNDVI_CANDIDATA,
+        help=(
+            "caida de NDVI que se exige a una candidata sin radar "
+            f"(default {DNDVI_CANDIDATA:g}; la confirmacion usa --dndvi)"
+        ),
+    )
+    ap.add_argument(
         "--mmu-ha",
         type=float,
         default=0.0,
@@ -535,11 +983,37 @@ def main() -> int:
         type=int,
         default=4,
         help=(
-            "items maximos de Sentinel-2 (medido: 2 items dan 97.4%% de cobertura "
-            "y 8 dan 97.8%% por 65%% mas de tiempo)"
+            "items maximos por busqueda de Sentinel-2; color real e indices "
+            "piden un minimo de 8 porque la caja cruza varias tiles"
         ),
     )
     ap.add_argument("--rango", type=float, default=6.0, help="rango de la paleta de delta en dB")
+    ap.add_argument(
+        "--agua",
+        action="store_true",
+        help="enmascarar agua permanente (requiere --agua-ruta o CLIMATE3D_AGUA)",
+    )
+    ap.add_argument(
+        "--agua-natural",
+        action="store_true",
+        help="usar Natural Earth 10m como fuente de agua (grueso; solo demo)",
+    )
+    ap.add_argument(
+        "--agua-ruta",
+        default=None,
+        help="GeoJSON/Shapefile de agua; si falta, CLIMATE3D_AGUA o Natural Earth 10m",
+    )
+    ap.add_argument(
+        "--looks-min",
+        type=float,
+        default=1.0,
+        help="miradas minimas por pixel; por debajo el valor es interpolacion (0 apaga)",
+    )
+    ap.add_argument(
+        "--exigir-madurez",
+        action="store_true",
+        help="corta si las dos escenas vienen de madureces distintas",
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument(
         "--color-out",
@@ -557,7 +1031,13 @@ def main() -> int:
     salida = Path(args.out)
     umbral = abs(float(args.umbral))
     rango = max(0.5, float(args.rango))
+    looks_min = max(0.0, float(args.looks_min))
     oeste, sur, este, norte = nisar.caja(args.bbox)
+
+    if args.serie:
+        return _serie_cambio(args, px, salida, looks_min)
+    if not (args.antes and args.despues):
+        raise SystemExit("Faltan --antes y --despues (o pasá --serie con 3+ fechas).")
 
     print(f"abriendo antes={Path(args.antes).name}")
     print(f"abriendo despues={Path(args.despues).name}")
@@ -582,8 +1062,31 @@ def main() -> int:
                 f"{antes.track}/{antes.frame} vs {despues.track}/{despues.frame}."
             )
 
-        rec_antes = antes.recortar("HV", args.bbox, px)
-        rec_despues = despues.recortar("HV", args.bbox, px)
+        # Madurez del producto: mezclar BETA/PROVISIONAL/VALIDATED puede mostrar
+        # un salto que es de reprocesamiento y no del terreno. Se informa siempre
+        # y, con --exigir-madurez, se corta antes de fabricar una falsa perdida.
+        madurez_meta = {
+            "antes": antes.madurez,
+            "despues": despues.madurez,
+            "mixta": antes.madurez != despues.madurez,
+        }
+        if madurez_meta["mixta"]:
+            aviso = (
+                f"madurez mixta: {antes.madurez} vs {despues.madurez}; "
+                "el salto puede ser de procesamiento, no del terreno"
+            )
+            if args.exigir_madurez:
+                # El runner del visor solo muestra stdout: sin este print el job
+                # muere con "codigo 1" y sin motivo visible.
+                print(
+                    f"error: {aviso}. Desactiva el check «Exigir la misma madurez» "
+                    "o elegi dos fechas de la misma coleccion."
+                )
+                raise SystemExit(1)
+            print(f"aviso: {aviso}")
+
+        rec_antes = antes.recortar("HV", args.bbox, px, looks_min=looks_min)
+        rec_despues = despues.recortar("HV", args.bbox, px, looks_min=looks_min)
         if not nisar.compatibles(rec_antes, rec_despues):
             raise SystemExit(
                 "Las dos escenas no comparten grilla. Usa dos fechas del mismo "
@@ -602,6 +1105,25 @@ def main() -> int:
             hv_despues = nisar.multilook(hv_despues, ml)
             print(f"multilook {ml}x{ml} en potencia (~{ml * mpp:.0f} m de pixel)")
 
+        # Agua permanente: un rio que baja de nivel no es dosel perdido. Es
+        # opt-in porque sin una hidrografia fina (HydroLAKES/JRC) enmascarar
+        # hace mas dano que bien.
+        agua_mascara, agua_meta = None, {"activa": False}
+        if args.agua or args.agua_natural:
+            agua_mascara, agua_meta = agua.permanente(
+                xs, ys, rec_antes.epsg, mpp, args.agua_ruta,
+                natural=args.agua_natural,
+            )
+            if agua_mascara is not None:
+                agua_meta["ha"] = round(
+                    nisar.hectareas(int(agua_mascara.sum()), mpp_x, mpp_y), 1
+                )
+                agua_meta["pct"] = round(100.0 * float(agua_mascara.mean()), 2)
+                print(
+                    f"agua permanente: {agua_meta['ha']:.0f} ha "
+                    f"({agua_meta['pct']:.1f}% del cuadro) excluidas"
+                )
+
         # El guard de inundacion necesita el par HH con el mismo tratamiento
         # que el HV: mismo recorte, mismo multilook, misma referencia temporal.
         db_hh_base = None
@@ -609,8 +1131,8 @@ def main() -> int:
         delta_hh = None
         hh_para_pila = None
         if usa_hh:
-            rec_hh_antes = antes.recortar("HH", args.bbox, px)
-            rec_hh_despues = despues.recortar("HH", args.bbox, px)
+            rec_hh_antes = antes.recortar("HH", args.bbox, px, looks_min=looks_min)
+            rec_hh_despues = despues.recortar("HH", args.bbox, px, looks_min=looks_min)
             hh_antes, _, _ = nisar.orientar(rec_hh_antes)
             hh_despues, _, _ = nisar.orientar(rec_hh_despues)
             if ml > 1:
@@ -735,49 +1257,104 @@ def main() -> int:
         pre_bosque = valido & (db_base > float(args.hv_min))
         ndvi_pre = None
         ndvi_post = None
+        # Proveedor optico del "antes": el "despues" lo reusa para que el par no
+        # mezcle sensores. Queda vacio si no se compuso NDVI previo.
+        fuente_par = ""
         optico_meta: dict = {
             "disponible": False,
             "fuente": None,
             "proveedor_solicitado": args.optico,
             "motivo": "",
             "dndvi_umbral": float(args.dndvi),
+            "items_pre": [],
             "items_post": [],
+            # Se enciende si el "despues" cayo a otro proveedor que el "antes".
+            "proveedor_mixto": False,
         }
         modulo_grilla = hls if hls.DISPONIBLE else sentinel2
         transform, crs = modulo_grilla.grilla(xs, ys, rec_antes.epsg)
 
         def _proveedores_opticos():
             if args.optico == "sentinel2":
-                return [("sentinel2", sentinel2, None)]
+                return [("sentinel2", sentinel2, None, 10.0)]
             if args.optico == "hls":
-                return [("hls_l30", hls, "l30"), ("hls_s30", hls, "s30")]
+                return [
+                    ("hls_l30", hls, "l30", 30.0),
+                    ("hls_s30", hls, "s30", 30.0),
+                ]
+            if args.optico == "landsat":
+                # HLS L30 es Landsat 8/9 OLI armonizado a 30 m: es el camino
+                # Landsat del visor, sin depender de que S30 este mas cerca.
+                return [("hls_l30", hls, "l30", 30.0)]
             return [
-                ("hls_l30", hls, "l30"),
-                ("hls_s30", hls, "s30"),
-                ("sentinel2", sentinel2, None),
+                ("sentinel2", sentinel2, None, 10.0),
+                ("hls_l30", hls, "l30", 30.0),
+                ("hls_s30", hls, "s30", 30.0),
             ]
 
-        def _ndvi(fecha_texto: str) -> tuple[np.ndarray | None, list[dict], str]:
-            """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla."""
-            motivos = []
-            for nombre, modulo, sensor in _proveedores_opticos():
-                if not modulo.DISPONIBLE:
-                    motivos.append(f"{nombre}: faltan dependencias")
-                    continue
+        if args.max_items < 6:
+            # El flag es la palanca de costo del usuario, pero el color y los
+            # indices no pueden componer una caja que cruza 4-6 tiles con menos.
+            print(
+                f"aviso: --max-items {args.max_items} no alcanza para las 4-6 "
+                "tiles que puede cruzar la caja; color e indices piden un "
+                "minimo de 8 para no dejar huecos"
+            )
+
+        _busquedas: dict[tuple, list] = {}
+
+        def _buscar_items(nombre, modulo, fecha, kwargs, maximo, orden=None):
+            """`buscar_items` memoizado por proveedor y fecha.
+
+            La misma fecha se pide en el NDVI, en los indices y en el color:
+            sin esto cada etapa vuelve a abrir el catalogo STAC.
+            """
+            clave = (
+                nombre,
+                fecha.isoformat(),
+                int(args.dias),
+                float(args.nubes),
+                int(maximo),
+                orden or "",
+            )
+            if clave not in _busquedas:
+                extra = {"orden": orden} if orden else {}
+                _busquedas[clave] = modulo.buscar_items(
+                    (oeste, sur, este, norte),
+                    fecha,
+                    int(args.dias),
+                    float(args.nubes),
+                    int(maximo),
+                    **kwargs,
+                    **extra,
+                )
+            return _busquedas[clave]
+
+        def _ndvi(
+            fecha_texto: str, solo: str | None = None, pareja: str | None = None
+        ) -> tuple[np.ndarray | None, list[dict], str]:
+            """NDVI compuesto alrededor de una fecha; (None, [], motivo) si falla.
+
+            `solo` fuerza un proveedor: el dNDVI compara dos fechas y un par
+            con Sentinel-2 a un lado y HLS al otro se corre ~0,3 de NDVI solo
+            por el cambio de sensor.
+
+            `pareja` exige que el proveedor cubra tambien esa fecha: elegir por
+            una sola y forzar la otra terminaba mezclando 30 m con 10 m. El
+            compuesto sigue saliendo de `fecha_texto`; la pareja solo filtra y
+            puntua.
+            """
+            fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
+            candidatos, motivos = _candidatos_opticos(
+                fecha,
+                _proveedores_opticos(),
+                _buscar_items,
+                args.max_items,
+                solo=solo,
+                pareja=pareja,
+            )
+            for _, nombre, modulo, kwargs, items in candidatos:
                 try:
-                    fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-                    kwargs = {"sensor": sensor} if sensor else {}
-                    items = modulo.buscar_items(
-                        (oeste, sur, este, norte),
-                        fecha,
-                        int(args.dias),
-                        float(args.nubes),
-                        int(args.max_items),
-                        **kwargs,
-                    )
-                    if not items:
-                        motivos.append(f"sin {nombre} cerca de {fecha_texto[:10]}")
-                        continue
                     ndvi, usados = modulo.componer_ndvi(
                         items,
                         (oeste, sur, este, norte),
@@ -787,30 +1364,53 @@ def main() -> int:
                         px,
                         **kwargs,
                     )
-                    if ndvi is None or not np.isfinite(ndvi).any():
-                        motivos.append(f"{nombre}: compuesto NDVI vacio")
-                        continue
-                    optico_meta["fuente"] = nombre
-                    return ndvi, usados, ""
                 except Exception as exc:  # noqa: BLE001 - provider optional
                     motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
+                    continue
+                if ndvi is None or not np.isfinite(ndvi).any():
+                    motivos.append(f"{nombre}: compuesto NDVI vacio")
+                    continue
+                optico_meta["fuente"] = nombre
+                return ndvi, usados, ""
             return None, [], "; ".join(motivos) or "sin proveedor óptico disponible"
 
-        def _indices(fecha_texto: str):
-            """NDVI, NDBI, NDWI y NBR compuestos; (None, [], motivo) si falla."""
+        def _indices(
+            fecha_texto: str, solo: str | None = None, pareja: str | None = None
+        ):
+            """NDVI, NDBI, NDWI y NBR compuestos; (None, [], motivo) si falla.
+
+            `solo` exige un proveedor, igual que `_ndvi`: si ese proveedor no
+            compone indices se devuelve el motivo y el panel decide. Hoy el
+            panel solo compone con Sentinel-2.
+
+            `pareja` aplica el mismo criterio que `_ndvi`: Sentinel-2 tiene que
+            cubrir tambien esa fecha, o el panel compararia dos sensores. Si el
+            par no tiene proveedor comun devuelve el motivo y el panel no se
+            dibuja; no se fuerza una cobertura que no existe.
+            """
+            if solo and solo != "sentinel2":
+                return None, [], f"{solo} no compone indices (el panel usa Sentinel-2)"
             if not sentinel2.DISPONIBLE:
                 return None, [], "faltan rasterio/pystac-client"
             try:
                 fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
-                items = sentinel2.buscar_items(
-                    (oeste, sur, este, norte),
+                # El panel es de Sentinel-2: el mismo criterio de cobertura del
+                # par, con un solo proveedor en la lista.
+                candidatos, motivos = _candidatos_opticos(
                     fecha,
-                    int(args.dias),
-                    float(args.nubes),
-                    int(args.max_items),
+                    [("sentinel2", sentinel2, None, 10.0)],
+                    _buscar_items,
+                    args.max_items,
+                    pareja=pareja,
                 )
-                if not items:
-                    return None, [], f"sin Sentinel-2 cerca de {fecha_texto[:10]}"
+                if not candidatos:
+                    return (
+                        None,
+                        [],
+                        "; ".join(motivos)
+                        or f"sin Sentinel-2 cerca de {fecha_texto[:10]}",
+                    )
+                items = candidatos[0][4]
                 capas, usados = sentinel2.componer_indices(
                     items,
                     (oeste, sur, este, norte),
@@ -827,8 +1427,19 @@ def main() -> int:
 
         if args.bosque == "ndvi" or args.verificar_s2:
             motivo = ""
-            ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha)
+            ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha, pareja=despues.fecha)
+            if ndvi_pre is None:
+                # Ningun proveedor cubre las dos fechas: el "antes" se compone
+                # igual, pero el par ya no puede salir de un solo sensor.
+                ndvi_pre, usados_pre, motivo = _ndvi(antes.fecha)
+                if ndvi_pre is not None:
+                    print(
+                        "aviso: ningun proveedor optico cubre las dos fechas; "
+                        "el par mezcla fuentes y el dNDVI queda sesgado"
+                    )
+            fuente_par = optico_meta["fuente"] or ""
             bosque_meta["items"] = usados_pre
+            optico_meta["items_pre"] = usados_pre
             if args.bosque == "ndvi":
                 if ndvi_pre is not None:
                     pre_bosque = (
@@ -854,6 +1465,8 @@ def main() -> int:
         # inundacion, rotacion agricola) no gana el derecho a ser desmonte solo
         # porque la ultima escena lo pinta bajo. CoV NaN (sin dato) nunca excluye.
         perdida_cond = valido & pre_bosque & (delta < -umbral)
+        if agua_mascara is not None:
+            perdida_cond = perdida_cond & ~agua_mascara
 
         # Guard de inundacion (doble rebote): la caida de HV con SUBIDA de HH es
         # la firma del agua bajo el dosel, no un desmonte (el error #1 que el
@@ -981,7 +1594,20 @@ def main() -> int:
             if ndvi_pre is None or not np.isfinite(ndvi_pre).any():
                 optico_meta["motivo"] = optico_meta["motivo"] or "sin NDVI previo"
             else:
-                ndvi_post, usados_post, motivo = _ndvi(despues.fecha)
+                ndvi_post, usados_post, motivo = _ndvi(despues.fecha, solo=fuente_par)
+                if ndvi_post is None and fuente_par:
+                    # Mismo sensor en las dos fechas o nada: el desfase entre
+                    # proveedores (~0,3 de NDVI) se come el umbral del dNDVI.
+                    print(
+                        f"aviso: {fuente_par} no cubre la fecha posterior; "
+                        "el par mezcla proveedores opticos y el dNDVI queda sesgado"
+                    )
+                    ndvi_post, usados_post, motivo = _ndvi(despues.fecha)
+                    if ndvi_post is not None:
+                        # `fuente` sigue siendo la del "antes"; el JSON declara
+                        # que el par no salio de una sola.
+                        optico_meta["proveedor_mixto"] = True
+                        optico_meta["fuente"] = fuente_par
                 optico_meta["items_post"] = usados_post
                 if ndvi_post is not None:
                     # La confirmacion es la CAIDA de NDVI, no un NDVI absoluto:
@@ -1020,31 +1646,34 @@ def main() -> int:
         # check del visor y viaja como --color-out.
         color_meta = None
         if args.color_out:
-            def _dias_de(item, fecha):
-                momento = getattr(item, "datetime", None)
-                if momento is None:
-                    return float("inf")
-                return abs((momento.date() - fecha).days)
+            def _color_de(fecha_texto: str, solo: str | None = None):
+                """Reflectancia R/G/B de la escena mas cercana a `fecha_texto`.
 
-            def _color_de(fecha_texto: str):
-                """Reflectancia R/G/B de la escena mas cercana a `fecha_texto`."""
+                `solo` fuerza un proveedor (se usa para que las dos fechas del
+                par salgan de la misma fuente).
+                """
                 fecha = datetime.strptime(fecha_texto[:10], "%Y-%m-%d").date()
                 candidatos = []
                 motivos = []
-                for nombre, modulo, sensor in _proveedores_opticos():
+                for nombre, modulo, sensor, mpp in _proveedores_opticos():
+                    if solo and nombre != solo:
+                        continue
                     if not modulo.DISPONIBLE:
                         motivos.append(f"{nombre}: faltan dependencias")
                         continue
                     kwargs = {"sensor": sensor} if sensor else {}
                     try:
-                        items = modulo.buscar_items(
-                            (oeste, sur, este, norte),
+                        items = _buscar_items(
+                            nombre,
+                            modulo,
                             fecha,
-                            int(args.dias),
-                            float(args.nubes),
-                            3,
+                            kwargs,
+                            # El color necesita TODAS las tiles de la pasada: la
+                            # caja de 51 km cruza 4, y con 3 quedaba un
+                            # rectangulo negro en la esquina sin escena. Mismo
+                            # piso que el NDVI y los indices.
+                            max(int(args.max_items) * 2, 8),
                             orden="cercania",
-                            **kwargs,
                         )
                     except Exception as exc:  # noqa: BLE001 - proveedor opcional
                         motivos.append(f"{nombre}: {type(exc).__name__}: {exc}")
@@ -1053,23 +1682,30 @@ def main() -> int:
                         motivos.append(f"{nombre}: sin escena cerca de {fecha_texto[:10]}")
                         continue
                     cercano = optico.ordenar_por_cercania(items, fecha)[0]
-                    candidatos.append((nombre, modulo, sensor, cercano, kwargs))
+                    pasada = [i for i in items if _misma_pasada(i, cercano)]
+                    nubes = _nubes_pasada(pasada)
+                    candidatos.append(
+                        (
+                            _puntaje(_dias_de(cercano, fecha), nubes, mpp),
+                            nombre,
+                            modulo,
+                            sensor,
+                            cercano,
+                            kwargs,
+                            pasada,
+                        )
+                    )
                 if not candidatos:
                     return None, {"fuente": None, "item": None, "nubes": None,
                                   "motivo": "; ".join(motivos) or "sin proveedor optico"}
-                # El mas proximo entre TODOS los proveedores permitidos: puede
-                # ser Sentinel-2 a 1 dia aunque HLS tenga una a 12.
-                candidatos.sort(
-                    key=lambda c: (
-                        _dias_de(c[3], fecha),
-                        float(c[3].properties.get("eo:cloud_cover", 100.0)),
-                    )
-                )
+                # Mejor costo total entre TODOS los proveedores permitidos: los
+                # 10 m de Sentinel-2 ganan a 30 m si la fecha no difiere mucho.
+                candidatos.sort(key=lambda c: c[0])
                 motivos = motivos[-2:]
-                for nombre, modulo, sensor, item, kwargs in candidatos[:3]:
+                for _, nombre, modulo, sensor, item, kwargs, pasada in candidatos[:3]:
                     try:
                         capas, _ = modulo.componer_color_reflectancia(
-                            [item],
+                            pasada,
                             (oeste, sur, este, norte),
                             db_antes.shape,
                             transform,
@@ -1082,6 +1718,15 @@ def main() -> int:
                         continue
                     if capas and all(np.isfinite(capas[c]).any() for c in ("R", "G", "B")):
                         momento = getattr(item, "datetime", fecha)
+                        cobertura = round(float(np.isfinite(capas["R"]).mean()), 3)
+                        if cobertura < 0.95:
+                            # Puede ser una tile que falta en la pasada o nubes
+                            # enmascaradas por SCL; las dos dejan NaN.
+                            print(
+                                f"aviso: color real {nombre} {fecha_texto[:10]} "
+                                f"cubre {cobertura:.0%} de la caja "
+                                "(nubes o tiles faltantes)"
+                            )
                         return capas, {
                             "fuente": nombre,
                             "item": getattr(item, "id", None),
@@ -1089,6 +1734,8 @@ def main() -> int:
                             "nubes": round(
                                 float(item.properties.get("eo:cloud_cover", 100.0)), 2
                             ),
+                            # Que parte de la caja dejo con dato la pasada elegida.
+                            "cobertura": cobertura,
                             "motivo": "",
                         }
                     motivos.append(f"{nombre}: compuesto de color vacio")
@@ -1100,6 +1747,37 @@ def main() -> int:
                 texto = escena.fecha or escena.ruta.stem
                 capas, info = _color_de(texto)
                 lados[etiqueta] = {"capas": capas, "fecha_granulo": texto, **info}
+
+            # Mismo proveedor en las dos fechas cuando se pueda: un antes/despues
+            # con 10 m a un lado y 30 m al otro no se compara. Se recompone el
+            # lado que quedo en peor resolucion con la fuente del otro; si esa
+            # fuente no tiene escena para esa fecha, se conserva el original.
+            fuentes = {lado["fuente"] for lado in lados.values() if lado["capas"]}
+            if len(fuentes) > 1:
+                mpps = {
+                    nombre: mpp for nombre, _, _, mpp in _proveedores_opticos()
+                }
+                preferida = min(fuentes, key=lambda n: mpps.get(n, 30.0))
+                for etiqueta, lado in lados.items():
+                    if not lado["capas"] or lado["fuente"] == preferida:
+                        continue
+                    capas, info = _color_de(lado["fecha_granulo"], solo=preferida)
+                    if capas:
+                        print(
+                            f"color real {etiqueta}: {lado['fuente']} -> {preferida} "
+                            "(misma fuente en las dos fechas)"
+                        )
+                        lados[etiqueta] = {
+                            "capas": capas,
+                            "fecha_granulo": lado["fecha_granulo"],
+                            **info,
+                        }
+                    else:
+                        print(
+                            f"aviso: {preferida} sin escena para el {etiqueta}; "
+                            f"queda {lado['fuente']}"
+                        )
+
             escala = optico.escala_comun(
                 [lado["capas"] for lado in lados.values() if lado["capas"]]
             )
@@ -1117,6 +1795,12 @@ def main() -> int:
                 lo, hi = escala
                 color_meta["escala"] = {"lo": round(lo, 5), "hi": round(hi, 5)}
                 base_color = Path(args.color_out)
+                # El color real es la capa hermana del panel del barrido: mismo
+                # tamano exacto. Con `px` del pedido contra `px // 2` del panel,
+                # una de las dos se reescala distinto y el antes/despues se corre.
+                px_color = (
+                    _px_panel(db_antes.shape) if args.modo == "comparar" else px
+                )
                 for etiqueta, lado in lados.items():
                     if not lado["capas"]:
                         print(
@@ -1136,12 +1820,20 @@ def main() -> int:
                         archivo,
                         lineas_color,
                         mpp,
-                        px,
+                        px_color,
                         epsg=rec_antes.epsg,
                         x0=rec_antes.x0,
                         x1=rec_antes.x1,
                         y0=rec_antes.y0,
                         y1=rec_antes.y1,
+                        # Sin pie: esta imagen se compara pixel a pixel con el
+                        # radar del mismo job y una banda al final le cambia el
+                        # alto (62 px) y la desalinea en el visor.
+                        pie=False,
+                        sello=(
+                            f"{lado['fuente']} "
+                            f"{str(lado['fecha'] or lado['fecha_granulo'])[:10]}"
+                        ),
                     )
                     lado["archivo"] = archivo.name
                     color_meta["disponible"] = True
@@ -1156,6 +1848,8 @@ def main() -> int:
         # el HV satura y diluye parches <1 ha, pero el NDVI los ve limpio; el
         # radar acompana donde su senal llega, a tolerancia de geolocalizacion
         # (dos sensores no coinciden pixel-exacto a 10 m).
+        # La caida optica tambien exige bosque radar (`pre_bosque`): donde el
+        # radar nunca vio bosque, una caida de NDVI es cosecha, no desmonte.
         detector_ndvi = args.detector == "ndvi" and optico_meta["disponible"]
         corroborado_radar = np.zeros(valido.shape, dtype=bool)
         perdida_optica = np.zeros(valido.shape, dtype=bool)
@@ -1169,10 +1863,13 @@ def main() -> int:
             )
         if detector_ndvi:
             perdida_optica = nisar.mayoria3(
-                np.isfinite(ndvi_pre)
-                & np.isfinite(ndvi_post)
-                & (ndvi_pre >= float(args.ndvi_bosque))
-                & ((ndvi_post - ndvi_pre) <= -float(args.dndvi))
+                _perdida_ndvi(
+                    ndvi_pre,
+                    ndvi_post,
+                    pre_bosque,
+                    float(args.ndvi_bosque),
+                    float(args.dndvi),
+                )
             ) & np.isfinite(ndvi_post)
             cerca_radar = nisar.dilatar(perdida_radar, 2)
             corroborado_radar = perdida_optica & cerca_radar
@@ -1217,8 +1914,8 @@ def main() -> int:
             # bajo sus compuestos; nunca bloquea al guard radar.
             capas_post, _, motivo_ndwi = _indices(despues.fecha)
             if capas_post and "ndwi" in capas_post:
-                agua = np.isfinite(capas_post["ndwi"]) & (capas_post["ndwi"] > 0.0)
-                dentro = int((inundacion & agua).sum())
+                agua_ndwi = np.isfinite(capas_post["ndwi"]) & (capas_post["ndwi"] > 0.0)
+                dentro = int((inundacion & agua_ndwi).sum())
                 guardia_meta["ndwi_corrobora_pct"] = round(
                     100.0 * dentro / max(1, int(inundacion.sum())), 1
                 )
@@ -1228,8 +1925,21 @@ def main() -> int:
         nivel, nivel_explicacion = nivel_evidencia(confirmado, persistente)
 
         if args.indices:
-            capas_antes, usados_a, motivo_a = _indices(antes.fecha)
-            capas_despues, usados_d, motivo_d = _indices(despues.fecha)
+            capas_antes, usados_a, motivo_a = _indices(
+                antes.fecha, pareja=despues.fecha
+            )
+            capas_despues, usados_d, motivo_d = _indices(
+                despues.fecha, solo=fuente_par
+            )
+            if capas_despues is None and fuente_par and fuente_par != "sentinel2":
+                # El panel solo compone Sentinel-2: si el par optico salio de
+                # otra fuente se cae a la del panel con aviso, en vez de dejar
+                # el panel sin la fecha posterior.
+                print(
+                    "aviso: el panel de indices es Sentinel-2 y el par optico "
+                    f"salio de {fuente_par}; el panel usa Sentinel-2 en las dos fechas"
+                )
+                capas_despues, usados_d, motivo_d = _indices(despues.fecha)
             if capas_antes is None or capas_despues is None:
                 print(
                     "aviso: sin panel de indices "
@@ -1256,7 +1966,13 @@ def main() -> int:
         if detector_ndvi:
             # naranja = desmonte optico sin senal de radar (dosel denso satura
             # el HV en parches chicos); el ruido radar sin caida optica no se pinta.
-            candidato_mask = perdida_optica & ~corroborado_radar
+            candidato_mask = _es_candidata(
+                perdida_optica,
+                corroborado_radar,
+                ndvi_pre,
+                ndvi_post,
+                float(args.dndvi_candidata),
+            )
         else:
             candidato_mask = perdida_radar & ~perdida
         if args.ganancia:
@@ -1275,6 +1991,21 @@ def main() -> int:
             perdida = nisar.filtrar_mmu(perdida, minimo_px)
             candidato = nisar.filtrar_mmu(candidato, minimo_px)
             ganancia = nisar.filtrar_mmu(ganancia, minimo_px)
+        # Cobertura de cada escena: una subfranja del swath puede dejar una franja
+        # sin dato, y el visor la pinta negra como si fuera un error del render.
+        # No es un bug: P05023 y P05036 cubren subfranjas distintas.
+        cobertura_radar = {
+            "antes": round(float(np.isfinite(np.asarray(rec_antes.datos)).mean()), 3),
+            "despues": round(float(np.isfinite(np.asarray(rec_despues.datos)).mean()), 3),
+        }
+        for lado, valor in cobertura_radar.items():
+            if valor < 0.95:
+                print(
+                    f"aviso: el radar cubre {valor:.0%} de la caja en el {lado}; "
+                    "la franja sin dato queda negra (subfranja del swath). "
+                    "Probar otra adquisicion de la misma fecha."
+                )
+
         perdida_px = int(perdida.sum())
         candidato_px = int(candidato.sum())
         perdida_radar_ha = nisar.hectareas(int(perdida_radar.sum()), mpp_x, mpp_y)
@@ -1403,7 +2134,7 @@ def main() -> int:
                     (x0_panel + 8, 8), texto, font=fuente, fill=(247, 248, 248)
                 )
             rgb = np.asarray(lienzo)
-            px = min(4096, rgb.shape[1])
+            px = _px_compuesto(gris_antes.shape)
             panel_parcelas = (ancho_panel, separacion)
             # Capas sueltas para el comparador de barrido del visor. El nombre
             # (``_antes``/``_despues``) es el contrato con el frontend: no corta
@@ -1465,12 +2196,19 @@ def main() -> int:
         }[args.modo]
         if parcelas_dibujo:
             leyenda_modo += " · contorno = parcela del SNC (padrón/finca y pérdida)"
+        # Una subfranja del swath puede dejar la caja a medias: el pie lo dice
+        # para que la franja negra no se lea como un error del render.
+        cobertura_txt = "".join(
+            f" · cubre {valor:.0%} el {lado}"
+            for lado, valor in cobertura_radar.items()
+            if valor < 0.95
+        )
         lineas = [
             f"NISAR GCOV · cambio HV · {antes.fecha or antes.ruta.stem} -> "
             f"{despues.fecha or despues.ruta.stem}",
             f"perdida {perdida_ha:.0f} ha ({perdida_pct:.1f}%) · "
             f"dHV < -{umbral:g} dB · offset {offset_db:+.1f} dB · "
-            f"{mpp:.0f} m/px · ml {ml}{base_txt}",
+            f"{mpp:.0f} m/px · ml {ml}{base_txt}{cobertura_txt}",
             leyenda_modo,
         ]
         ancho, alto = nisar.guardar(
@@ -1505,6 +2243,13 @@ def main() -> int:
             "mpp": round(mpp, 3),
             "modo": args.modo,
             "indice": "dHV",
+            "madurez": madurez_meta,
+            "calidad": {
+                "looks_min": looks_min,
+                "looks_mediana_antes": round(float(rec_antes.looks_mediana), 2),
+                "looks_mediana_despues": round(float(rec_despues.looks_mediana), 2),
+            },
+            "agua": agua_meta,
             "umbral_db": umbral,
             "hv_min_db": float(args.hv_min),
             "multilook": ml,
@@ -1527,6 +2272,7 @@ def main() -> int:
                     {
                         "ndvi_bosque": float(args.ndvi_bosque),
                         "dndvi_umbral": float(args.dndvi),
+                        "dndvi_candidata": float(args.dndvi_candidata),
                         "tolerancia_radar_px": 2,
                         "perdida_optica_ha": round(
                             nisar.hectareas(
@@ -1549,6 +2295,7 @@ def main() -> int:
                 ),
             },
             "area_ha": round(area_ha, 1),
+            "cobertura_radar": cobertura_radar,
             "bosque_ha": round(bosque_ha, 1),
             "bosque": {
                 **bosque_meta,

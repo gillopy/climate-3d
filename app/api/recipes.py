@@ -2790,7 +2790,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 umbral = 2.0
             verificar = bool(params.get("verificar_s2"))
             optico = str(params.get("optico") or "sentinel2").lower()
-            if optico not in ("sentinel2", "hls", "auto"):
+            if optico not in ("sentinel2", "hls", "landsat", "auto"):
                 optico = "sentinel2"
             try:
                 # Confirmacion temporal con los .h5 que ya estan en disco: no
@@ -2852,7 +2852,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                     "--modo", modo_cambio,
                     "--umbral", f"{umbral:g}",
                     "--hv-min", f"{hv_min:g}",
-                    *(["--optico", optico] if verificar and optico != "sentinel2" else []),
+                    *(["--optico", optico]
+                      if (verificar or color_real) and optico != "sentinel2"
+                      else []),
                     *(["--verificar-s2"] if verificar else []),
                     *(["--confirmar-temporal", str(confirmar_temporal)]
                       if confirmar_temporal > 0 else []),
@@ -2861,6 +2863,18 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                     *(["--guardia-hh", f"{guardia_hh:g}"] if guardia_hh > 0 else []),
                     *(["--detector", "ndvi", "--ml", "1"] if detector == "ndvi" else []),
                     *(["--mmu-ha", f"{mmu_ha:g}"] if mmu_ha > 0 else []),
+                    # Calidad: cortar si el par mezcla madurez de colección
+                    # (BETA/PROVISIONAL/VALIDATED); el salto puede ser del
+                    # reprocesamiento y no del terreno.
+                    *(["--exigir-madurez"] if _bool(params, "exigir_madurez") else []),
+                    # Agua permanente: opt-in. La hidrografía sale de
+                    # <datos>/agua (descargar/agua.py) o de --agua-ruta.
+                    *(["--agua"] if _bool(params, "agua") else []),
+                    *(
+                        ["--agua-ruta", str(params.get("agua_ruta"))]
+                        if _bool(params, "agua") and params.get("agua_ruta")
+                        else []
+                    ),
                     # La capa Catastro del visor activa los límites y el número de
                     # parcela del SNC sobre el mapa de pérdida.
                     *(["--catastro"] if params.get("catastro") else []),
@@ -2959,6 +2973,10 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
         ]
         if ids_fechas:
             args_serie += ["--fechas", ",".join(ids_fechas)]
+        if _bool(params, "agua"):
+            args_serie.append("--agua")
+            if params.get("agua_ruta"):
+                args_serie += ["--agua-ruta", str(params.get("agua_ruta"))]
         render = Step(
             kind="render",
             label=f"serie temporal track {track} frame {frame}",

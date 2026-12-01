@@ -62,6 +62,12 @@ rem sin sello y la verificacion de abajo la rechaza.
 set "COMMIT="
 for /f "delims=" %%i in ('git -C "%~dp0.." rev-parse --short HEAD 2^>nul') do set "COMMIT=%%i"
 if defined COMMIT set "CLIMATE3D_COMMIT=%COMMIT%"
+rem Sin .git (repo bajado como ZIP) no hay commit que comparar y el build recibia
+rem un valor vacio: la imagen salia "desconocido" y este mismo lanzador la
+rem rechazaba. Se sella "local" y la procedencia se sabe igual porque la compila
+rem este script desde esta carpeta.
+if not defined COMMIT set "CLIMATE3D_COMMIT=local"
+set "SELLO=%CLIMATE3D_COMMIT%"
 docker image inspect "%OBJETIVO%" >nul 2>&1
 if errorlevel 1 goto sin_imagen
 set "YA_EXISTIA=1"
@@ -85,6 +91,7 @@ if /i not "%OBJETIVO%"=="climate3d:local" goto imagen_ok
 docker compose build
 if errorlevel 1 goto fallo
 set "YA_EXISTIA=1"
+set "COMPILADA_ACA=1"
 echo       ok.
 goto imagen_ok
 
@@ -102,6 +109,7 @@ set "YA_EXISTIA=1"
 )
 )
 set "IMAGEN_COMMIT="
+set "SELLO_RARO="
 set "SIN_SELLO="
 docker image inspect "%OBJETIVO%" --format "{{.Config.Labels.climate3d_commit}}" > "%TEMP%\climate3d_commit.txt" 2>nul
 rem Ojo con dos cosas que ya rompieron esto: docker escribe el label con LF
@@ -112,20 +120,52 @@ set "LEIDO="
 for /f "usebackq delims=" %%i in ("%TEMP%\climate3d_commit.txt") do set "LEIDO=%%i"
 del "%TEMP%\climate3d_commit.txt" >nul 2>&1
 if not defined LEIDO set "SIN_SELLO=1"
-if defined LEIDO for /f "delims=0123456789abcdefABCDEF" %%i in ("!LEIDO!") do set "SIN_SELLO=1"
+rem Un sello que no es un hash ("local", "desconocido") no se puede comparar con
+rem HEAD, y cualquiera puede escribirlo en un .tar: se ofrece recompilar.
+if defined LEIDO for /f "delims=0123456789abcdefABCDEF" %%i in ("!LEIDO!") do set "SELLO_RARO=1"
 
+if defined COMPILADA_ACA goto imagen_recien_compilada
 if defined SIN_SELLO goto imagen_sin_sello
+if defined SELLO_RARO goto imagen_sin_commit
+if not defined COMMIT goto imagen_sin_commit
 set "IMAGEN_COMMIT=%LEIDO%"
 if /i "%IMAGEN_COMMIT%"=="%COMMIT%" goto imagen_lista
 
 echo.
-echo       ! La imagen se compilo con el commit %IMAGEN_COMMIT% y el repo esta en %COMMIT%.
+echo       ^^! La imagen se compilo con el commit %IMAGEN_COMMIT% y el repo esta en %COMMIT%.
 echo         En Docker quedaria la app vieja y no te vas a enterar.
 choice /c SN /n /m "  La recompilo ahora? Tarda 10-20 minutos [S/N] "
 if errorlevel 2 goto imagen_lista
 echo       Compilando...
 docker compose build
 if errorlevel 1 goto fallo
+goto imagen_lista
+
+:imagen_recien_compilada
+rem La compilo este mismo lanzador en esta corrida: la procedencia es esta
+rem carpeta, tenga o no .git. Si el sello no quedo grabado es un defecto del
+rem build (el ARG no llego), no de la imagen: se avisa para que no sorprenda en
+rem el proximo arranque.
+rem El aviso va fuera de un bloque `if (...)`: adentro, `^^!` no llega como `!`
+rem y delayed expansion se comeria el texto hasta el ultimo `:`.
+if /i "%LEIDO%"=="%SELLO%" goto imagen_lista
+echo.
+echo       ^^! El build no grabo el sello %SELLO%: la imagen igual salio de esta
+echo         carpeta, pero el proximo arranque va a pedir recompilarla.
+goto imagen_lista
+
+:imagen_sin_commit
+echo.
+echo       ^^! La imagen no trae un sello de commit que se pueda comparar: se compilo
+echo         sin git o a mano con docker compose. Ese texto lo puede escribir
+echo         cualquiera en un .tar, asi que no alcanza para arrancarla con tus claves.
+echo.
+choice /c SN /n /m "  La recompilo ahora desde esta carpeta? [S/N] "
+if errorlevel 2 goto imagen_sin_sello
+echo       Compilando...
+docker compose build
+if errorlevel 1 goto fallo
+set "COMPILADA_ACA=1"
 goto imagen_lista
 
 :imagen_sin_sello
@@ -137,10 +177,13 @@ echo           Esa imagen arrancaria con tus claves del .env y /data escribible.
 echo           Por eso no la arranco.
 echo.
 echo           Si sabes lo que haces: set CLIMATE3D_SIN_SELLO=1 y volve a ejecutar.
+echo.
+echo           Si la compilaste vos: docker image rm %OBJETIVO% y volve a ejecutar:
+echo           se compila de nuevo desde esta carpeta y sale sellada.
 goto fallo
 :imagen_sin_sello_igual
 echo.
-echo       ! CLIMATE3D_SIN_SELLO=1: arranco sin verificar de donde salio la imagen.
+echo       ^^! CLIMATE3D_SIN_SELLO=1: arranco sin verificar de donde salio la imagen.
 goto imagen_lista
 
 :imagen_lista

@@ -202,6 +202,13 @@ export function NisarView() {
   // Estado de la capa Catastro: el render de cambio lo usa para sumar las
   // parcelas del SNC a la imagen (NisarView no sabe nada más del catastro).
   const [catastroActivo, setCatastroActivo] = useState(false);
+  // Umbral de perdida por parcela para el render con catastro, en hectareas.
+  // Apagado se manda 0: entra cualquier parcela con perdida.
+  const [perdidaActiva, setPerdidaActiva] = useState(false);
+  const [perdidaMinHa, setPerdidaMinHa] = useState("1");
+  // Render de sitios ambientales: opt-in. Sin tildar no se dibuja ningun
+  // GeoJSON, aunque haya capas elegidas en el panel.
+  const [ambientalesVisibles, setAmbientalesVisibles] = useState(false);
   const [resultado, setResultado] = useState<NisarSearch | null>(null);
   const [seleccion, setSeleccion] = useState<NisarGranule | null>(null);
   const [hoverGranuloId, setHoverGranuloId] = useState<string | null>(null);
@@ -237,6 +244,10 @@ export function NisarView() {
   // Color real del par: dos PNG (previo/posterior) con la escena óptica más
   // cercana a cada fecha. Apagado por defecto: nadie paga la descarga sin pedirlo.
   const [colorReal, setColorReal] = useState(inicial.colorReal ?? false);
+  // Agua permanente: descuenta la hidrografía de <datos>/agua antes de contar
+  // hectáreas. Sólo se ofrece si el backend ve una fuente configurada.
+  const [agua, setAgua] = useState(false);
+  const [exigirMadurez, setExigirMadurez] = useState(false);
   const [persistencia, setPersistencia] = useState("0");
   const [baseline, setBaseline] = useState("0");
   const [covMax, setCovMax] = useState("0.4");
@@ -651,13 +662,15 @@ export function NisarView() {
       const puntos = granulo.footprint.map(
         ([lon, lat]) => [lat, lon] as L.LatLngTuple,
       );
+      // Solo contorno: el relleno tapaba la imagen satelital.
       const poligono = L.polygon(puntos, {
         interactive: !dibujando,
         color: activo ? COLOR_SEL : resaltado ? "#f0abfc" : COLOR,
-        weight: activo ? 2.6 : resaltado ? 2 : 1.3,
+        weight: activo ? 3 : resaltado ? 2 : 1.3,
         opacity: activo || resaltado ? 1 : 0.85,
-        fillColor: activo ? COLOR_SEL : COLOR,
-        fillOpacity: activo ? 0.22 : resaltado ? 0.14 : 0.06,
+        fill: true,
+        fillOpacity: 0,
+        className: "nisar__huella",
       });
       if (!dibujando) {
         poligono.on("click", () => elegirGranulo(granulo));
@@ -1021,6 +1034,15 @@ export function NisarView() {
         // La capa de catastro del mapa manda sobre el render: si está activa, el
         // producto suma los límites y el número de cada parcela a la imagen.
         if (catastroActivo) params.catastro = true;
+        // Umbral de perdida por parcela en hectareas: 0 entra cualquier
+        // parcela con perdida, el valor descarta las que pierden menos.
+        params.catastro_min_ha = perdidaActiva
+          ? Math.max(0, Number(perdidaMinHa.replace(",", ".")) || 0)
+          : 0;
+        // Calidad y agua: la madurez mixta se puede cortar, y el agua
+        // permanente se descuenta sólo si el backend tiene hidrografía.
+        if (exigirMadurez) params.exigir_madurez = true;
+        if (agua) params.agua = true;
       } else {
         params.firms = firms;
       }
@@ -1052,6 +1074,7 @@ export function NisarView() {
           coleccion: escena.collection,
         }));
       if (elegidas.length > 0) params.escenas = JSON.stringify(elegidas);
+      if (agua) params.agua = true;
     } else if (producto === "geotiff") {
       params.pol = polFinal;
       params.modo_geo = modoGeo;
@@ -1327,47 +1350,108 @@ export function NisarView() {
             ) : null}
           </search>
 
-          <div className="nisar__capas" role="group" aria-label="Mapa base">
-            <button
-              type="button"
-              className={`nisar__capa-btn${capaBase === "satelite" ? " nisar__capa-btn--on" : ""}`}
-              aria-pressed={capaBase === "satelite"}
-              onClick={() => setCapaBase("satelite")}
-            >
-              Satélite
-            </button>
-            <button
-              type="button"
-              className={`nisar__capa-btn${capaBase === "terreno" ? " nisar__capa-btn--on" : ""}`}
-              aria-pressed={capaBase === "terreno"}
-              onClick={() => setCapaBase("terreno")}
-            >
-              Terreno
-            </button>
-            <button
-              type="button"
-              className={`nisar__capa-btn${capaBase === "mapa" ? " nisar__capa-btn--on" : ""}`}
-              aria-pressed={capaBase === "mapa"}
-              onClick={() => setCapaBase("mapa")}
-            >
-              OSM
-            </button>
-            {capaBase === "satelite" ? (
+          {/* Una sola tira flotante: mapa base, toggles y paneles de capas. */}
+          <div className="nisar__capas" role="group" aria-label="Capas del mapa">
+            <div className="nisar__seg" role="group" aria-label="Mapa base">
               <button
                 type="button"
-                className={`nisar__capa-btn${etiquetasMapa ? " nisar__capa-btn--on" : ""}`}
-                aria-pressed={etiquetasMapa}
-                title="Mostrar u ocultar nombres de ciudades y límites sobre el satélite"
-                onClick={() => setEtiquetasMapa((v) => !v)}
+                className={`nisar__capa-btn${capaBase === "satelite" ? " nisar__capa-btn--on" : ""}`}
+                aria-pressed={capaBase === "satelite"}
+                onClick={() => setCapaBase("satelite")}
               >
-                Nombres
+                Satélite
               </button>
-            ) : null}
-            <CapasAmbientales mapa={mapaVivo} />
+              <button
+                type="button"
+                className={`nisar__capa-btn${capaBase === "terreno" ? " nisar__capa-btn--on" : ""}`}
+                aria-pressed={capaBase === "terreno"}
+                onClick={() => setCapaBase("terreno")}
+              >
+                Terreno
+              </button>
+              <button
+                type="button"
+                className={`nisar__capa-btn${capaBase === "mapa" ? " nisar__capa-btn--on" : ""}`}
+                aria-pressed={capaBase === "mapa"}
+                onClick={() => setCapaBase("mapa")}
+              >
+                OSM
+              </button>
+            </div>
+
+            <span className="nisar__capas-sep" aria-hidden="true" />
+
+            {/* Nombres y bordes: chips de toggle con el checkbox real oculto. */}
+            <label
+              className="nisar__chip"
+              title={
+                capaBase === "satelite"
+                  ? "Mostrar u ocultar nombres de ciudades y límites sobre el satélite"
+                  : "Solo sobre el mapa Satélite"
+              }
+            >
+              <input
+                type="checkbox"
+                className="sr-only"
+                checked={etiquetasMapa}
+                disabled={capaBase !== "satelite"}
+                aria-label="Nombres de ciudades y límites"
+                onChange={(evento) => setEtiquetasMapa(evento.target.checked)}
+              />
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M4.3 11.2 8 4.4l3.7 6.8"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M5.8 9h4.4"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>Nombres</span>
+            </label>
+
+            <label className="nisar__chip" title="Mostrar u ocultar el contorno del país">
+              <input
+                type="checkbox"
+                className="sr-only"
+                checked={bordes}
+                aria-label="Contorno del país"
+                onChange={(evento) => setBordes(evento.target.checked)}
+              />
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M3.2 8.1 4.5 4.6 8.2 3.2l3.6 1.8.4 3.7-2 3.3-4.1.5-2.9-1.7Z"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeDasharray="2 2"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>Bordes</span>
+            </label>
+
+            <span className="nisar__capas-sep" aria-hidden="true" />
+
+            <CapasAmbientales
+              mapa={mapaVivo}
+              renderizar={ambientalesVisibles}
+              alCambiarRenderizar={setAmbientalesVisibles}
+            />
             <CatastroPanel
               mapa={mapaVivo}
               caja={caja}
               alCambiarActivo={setCatastroActivo}
+              umbralPerdida={{ activo: perdidaActiva, minHa: perdidaMinHa }}
+              alCambiarUmbralPerdida={(valor) => {
+                setPerdidaActiva(valor.activo);
+                setPerdidaMinHa(valor.minHa);
+              }}
             />
           </div>
         </div>
@@ -1399,6 +1483,25 @@ export function NisarView() {
               {dibujando ? "Trazando…" : "Trazar cuadro"}
             </button>
 
+            <button
+              type="button"
+              className="nisar__tool"
+              title="Limpiar el cuadro ROI y el resultado del render"
+              disabled={!caja}
+              onClick={limpiar}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M3.2 4.4h9.6M6.4 4.4V3.1h3.2v1.3M4.9 4.4l.6 8.1h5l.6-8.1"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              Limpiar
+            </button>
+
             <div className="nisar__presets" role="group" aria-label="Tamaños rápidos de caja ROI">
               <span className="nisar__presets-lbl">Escala</span>
               {[7, 15, 25, 50].map((km) => (
@@ -1413,25 +1516,6 @@ export function NisarView() {
                 </button>
               ))}
             </div>
-
-            <button
-              type="button"
-              className={`nisar__tool${bordes ? " nisar__tool--on" : ""}`}
-              aria-pressed={bordes}
-              title="Mostrar u ocultar el contorno del país"
-              onClick={() => setBordes((previo) => !previo)}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2.6 8.2 5.5 3.4l3.6.9 3.1-1.3 1.2 3.4-1.9 2.6.5 3.3-3 .8-2.4-2.1-3.9-.8Z"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinejoin="round"
-                  strokeDasharray="2.4 1.6"
-                />
-              </svg>
-              {bordes ? "Bordes" : "Sin bordes"}
-            </button>
           </div>
 
           <div className="nisar__coords">
@@ -1476,13 +1560,6 @@ export function NisarView() {
                 ? `${infoCaja.anchoKm.toFixed(1)} × ${infoCaja.altoKm.toFixed(1)} km`
                 : "Sin cuadro"}
             </span>
-            <button
-              type="button"
-              className="nisar__box-btn nisar__box-btn--ghost"
-              onClick={limpiar}
-            >
-              Limpiar
-            </button>
           </div>
         </div>
       </div>
@@ -2029,20 +2106,72 @@ export function NisarView() {
                                 onChange={(evento) => setOptico(evento.target.value)}
                                 disabled={!verificarS2 && !colorReal}
                               >
-                                <option value="sentinel2">Sentinel-2 L2A</option>
+                                <option value="sentinel2">Sentinel-2 L2A (10 m)</option>
                                 <option value="hls">HLS L30/S30 (Landsat 8/9 + Sentinel-2)</option>
-                                <option value="auto">Auto: HLS y fallback Sentinel-2</option>
+                                <option value="landsat">Landsat 8/9 (HLS L30, 30 m)</option>
+                                <option value="auto">Auto: mejor resolución, nubes y fecha</option>
                               </select>
                             </label>
-                            <label className="nisar__ancho nisar__check">
+                            <label className="nisar__ancho nisar__check-item">
                               <input
                                 type="checkbox"
                                 checked={colorReal}
                                 onChange={(evento) => setColorReal(evento.target.checked)}
                               />
-                              <span>
-                                Color real (antes/después) · escena más cercana a
-                                cada fecha, dos imágenes y ninguna delta
+                              <span className="nisar__check-txt">
+                                <span className="nisar__check-lbl">Color real</span>
+                                <span
+                                  className="nisar__check-help"
+                                  title="Escena más cercana a cada fecha; dos imágenes y ninguna delta"
+                                >
+                                  Escena más cercana a cada fecha; dos imágenes y
+                                  ninguna delta
+                                </span>
+                              </span>
+                            </label>
+                            <label className="nisar__ancho nisar__check-item">
+                              <input
+                                type="checkbox"
+                                checked={agua}
+                                disabled={!catalogo?.agua_fuente}
+                                onChange={(evento) => setAgua(evento.target.checked)}
+                              />
+                              <span className="nisar__check-txt">
+                                <span className="nisar__check-lbl">Descontar agua</span>
+                                <span
+                                  className="nisar__check-help"
+                                  title={
+                                    catalogo?.agua_fuente
+                                      ? `Agua permanente · hidrografía ${catalogo.agua_fuente}`
+                                      : "Agua permanente · falta la hidrografía: corré descargar/agua.py"
+                                  }
+                                >
+                                  Agua permanente ·{" "}
+                                  {catalogo?.agua_fuente
+                                    ? `hidrografía ${catalogo.agua_fuente}`
+                                    : "falta la hidrografía: corré descargar/agua.py"}
+                                </span>
+                              </span>
+                            </label>
+                            <label className="nisar__ancho nisar__check-item">
+                              <input
+                                type="checkbox"
+                                checked={exigirMadurez}
+                                onChange={(evento) =>
+                                  setExigirMadurez(evento.target.checked)
+                                }
+                              />
+                              <span className="nisar__check-txt">
+                                <span className="nisar__check-lbl">
+                                  Exigir misma madurez
+                                </span>
+                                <span
+                                  className="nisar__check-help"
+                                  title="Corta el par si mezcla BETA, PROVISIONAL y VALIDATED"
+                                >
+                                  Corta el par si mezcla BETA, PROVISIONAL y
+                                  VALIDATED
+                                </span>
                               </span>
                             </label>
                             <label className="nisar__ancho">
@@ -2214,6 +2343,30 @@ export function NisarView() {
                           del cambio puede venir del procesamiento, no del terreno.
                         </p>
                       ) : null}
+                      <label className="nisar__ancho nisar__check-item">
+                        <input
+                          type="checkbox"
+                          checked={agua}
+                          disabled={!catalogo?.agua_fuente}
+                          onChange={(evento) => setAgua(evento.target.checked)}
+                        />
+                        <span className="nisar__check-txt">
+                          <span className="nisar__check-lbl">Descontar agua</span>
+                          <span
+                            className="nisar__check-help"
+                            title={
+                              catalogo?.agua_fuente
+                                ? `Agua permanente · hidrografía ${catalogo.agua_fuente}`
+                                : "Agua permanente · falta la hidrografía: corré descargar/agua.py"
+                            }
+                          >
+                            Agua permanente ·{" "}
+                            {catalogo?.agua_fuente
+                              ? `hidrografía ${catalogo.agua_fuente}`
+                              : "falta la hidrografía: corré descargar/agua.py"}
+                          </span>
+                        </span>
+                      </label>
                     </div>
                   ) : null}
 

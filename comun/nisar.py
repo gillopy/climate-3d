@@ -50,6 +50,8 @@ class Recorte:
     paso: int
     filas: int
     columnas: int
+    validez: np.ndarray | None = None
+    looks_mediana: float = float("nan")
 
     @property
     def x0(self) -> float:
@@ -95,6 +97,87 @@ def fecha_orden(nombre: str) -> str:
     """``..._20261029T214921_...`` -> ``20261029T214921`` (para ordenar)."""
     encontrado = re.search(r"(\d{8})T(\d{6})", nombre)
     return "".join(encontrado.groups()) if encontrado else ""
+
+
+#: Niveles de madurez que publica la mision. El nombre de la coleccion BETA o
+#: PROVISIONAL lo dice; la VALIDATED no lleva etiqueta (`NISAR_L2_GCOV_V1`).
+MADURECES = ("BETA", "PROVISIONAL", "VALIDATED", "DESCONOCIDA")
+
+
+def madurez(coleccion: str | Path) -> str:
+    """Madurez de una coleccion NISAR, leida del nombre de la carpeta.
+
+    Mezclar madureces en un mismo par o serie puede producir un salto de
+    procesamiento que se ve igual que un cambio en el terreno: la guia de
+    usuario lo advierte y por eso el producto lo mide y lo informa.
+    """
+    nombre = str(coleccion).upper()
+    if "PROVISIONAL" in nombre:
+        return "PROVISIONAL"
+    if "BETA" in nombre:
+        return "BETA"
+    if re.search(r"_V\d+$", nombre):
+        return "VALIDATED"
+    return "DESCONOCIDA"
+
+
+#: Bits de "enfocado" de `inputDataExceptionMask`, por polarización.
+BITS_FOCO = {
+    "HH": 256,
+    "HV": 512,
+    "VH": 1024,
+    "VV": 2048,
+    "LH": 4096,
+    "LV": 8192,
+    "RH": 16384,
+    "RV": 32768,
+}
+
+#: Bit de anomalía: sample slip de qFSP-H1.
+BIT_SAMPLE_SLIP = 2
+
+
+def mascara_valida(
+    mascara: np.ndarray,
+    excepcion: np.ndarray | None = None,
+    looks: np.ndarray | None = None,
+    looks_min: float = 0.0,
+    pols: list[str] | tuple[str, ...] | None = None,
+) -> np.ndarray:
+    """Validez de un recorte GCOV a partir de las capas de control.
+
+    - `mask`: numero de subswath; 255 es relleno y 0 no es un subswath valido,
+      asi que solo 1..254 cuenta (la descripcion del dataset lo dice).
+    - `inputDataExceptionMask`: es un OR de bits, no un contador. El bit 2 es
+      sample slip (defecto) y los bits 256/512/1024/... son **indicadores de
+      foco**: encendidos significan datos completamente enfocados, o sea
+      buenos. Los productos viejos (P05023) solo traen 0/2; los nuevos
+      (P05036) traen 768 = HH+HV enfocados para casi todo el cuadro. Tratar
+      cualquier valor distinto de cero como defecto descartaba el 100 % de esas
+      escenas. Si `pols` viene, se exigen los bits de esas polarizaciones.
+    - `numberOfLooks`: miradas promediadas por pixe. Bajo `looks_min` el valor es
+      interpolacion, no medicion. NaN se descarta.
+    """
+    valida = (np.asarray(mascara) > 0) & (np.asarray(mascara) < 255)
+    if excepcion is not None:
+        excepcion = np.asarray(excepcion).astype(np.uint32, copy=False)
+        valida &= (excepcion & BIT_SAMPLE_SLIP) == 0
+        # El relleno es 65535 (todos los bits), que ya cae por sample slip; se
+        # deja explícito por si cambia el código del fill.
+        valida &= excepcion != np.uint32(65535)
+        bits = [BITS_FOCO[pol.upper()] for pol in (pols or []) if pol.upper() in BITS_FOCO]
+        if bits:
+            requerido = np.uint32(0)
+            for bit in bits:
+                requerido |= np.uint32(bit)
+            con_foco = excepcion >= np.uint32(256)
+            if bool(con_foco.any()):
+                valida &= (~con_foco) | ((excepcion & requerido) == requerido)
+    if looks is not None:
+        looks = np.asarray(looks, dtype=np.float32)
+        with np.errstate(invalid="ignore"):
+            valida &= np.isfinite(looks) & (looks >= float(looks_min))
+    return valida
 
 
 _PATRON_PAR = re.compile(r"_\d{3}_(\d{3})_([AD])_(\d{3})_")
@@ -249,11 +332,22 @@ class Escena:
         except (TypeError, ValueError):
             return None
 
+    @property
+    def madurez(self) -> str:
+        """Madurez de la coleccion (BETA / PROVISIONAL / VALIDATED)."""
+        return madurez(self.ruta.parent.name)
+
     def __enter__(self) -> "Escena":
         return self
 
     def __exit__(self, *_) -> None:
-        self._f.close()
+        self.cerrar()
+
+    def cerrar(self) -> None:
+        """Cierra el archivo; llamarlo dos veces no rompe nada."""
+        archivo = getattr(self, "_f", None)
+        if archivo is not None:
+            archivo.close()
 
     def capa(self, pol: str) -> h5py.Dataset:
         for nombre in CAPAS.get(pol, ()):
@@ -263,7 +357,7 @@ class Escena:
             f"La escena no tiene {pol}; tiene {', '.join(self.pols) or 'ninguna'}."
         )
 
-    def recortar(self, pol: str, bbox: str, px: int = 2400) -> Recorte:
+    def recortar(self, pol: str, bbox: str, px: int = 2400, looks_min: float = 0.0) -> Recorte:
         """Recorta `bbox` (lon/lat) en la grilla de la escena, con mascara."""
         oeste, sur, este, norte = caja(bbox)
         transformador = Transformer.from_crs("EPSG:4326", f"EPSG:{self.epsg}", always_xy=True)
@@ -299,12 +393,31 @@ class Escena:
         paso = max(1, int(math.ceil(max(alto, ancho) / tope)))
         datos = np.asarray(self.capa(pol)[r0:r1:paso, c0:c1:paso], dtype=np.float32)
 
-        if "mask" in self.grupo:
-            mascara = np.asarray(self.grupo["mask"][r0:r1:paso, c0:c1:paso])
-            datos = np.where((mascara > 0) & (mascara < 255), datos, np.nan)
+        ventana = (slice(r0, r1, paso), slice(c0, c1, paso))
+        mascara = (
+            np.asarray(self.grupo["mask"][ventana])
+            if "mask" in self.grupo
+            else np.ones(datos.shape, dtype=np.uint8)
+        )
+        excepcion = (
+            np.asarray(self.grupo["inputDataExceptionMask"][ventana])
+            if "inputDataExceptionMask" in self.grupo
+            else None
+        )
+        looks = (
+            np.asarray(self.grupo["numberOfLooks"][ventana], dtype=np.float32)
+            if "numberOfLooks" in self.grupo
+            else None
+        )
+        validez = mascara_valida(mascara, excepcion, looks, looks_min, self.pols)
+        datos = np.where(validez, datos, np.nan)
 
         xs = self.x[c0:c1:paso]
         ys = self.y[r0:r1:paso]
+        looks_mediana = (
+            float(np.nanmedian(looks[validez])) if looks is not None and validez.any()
+            else float("nan")
+        )
         return Recorte(
             datos=datos,
             xs=xs,
@@ -314,6 +427,8 @@ class Escena:
             paso=paso,
             filas=int(datos.shape[0]),
             columnas=int(datos.shape[1]),
+            validez=validez,
+            looks_mediana=looks_mediana,
         )
 
 
@@ -856,6 +971,25 @@ def _dibujar_focos(
         )
 
 
+def _sello(img: Image.Image, texto: str) -> None:
+    """Texto compacto arriba a la izquierda, sin cambiar el tamano del PNG.
+
+    Es para las imagenes que se comparan pixel a pixel con otra (color real
+    contra el radar): el pie agregaria filas y romperia la correspondencia.
+    """
+    dibujo = ImageDraw.Draw(img, "RGBA")
+    fuente = _fuente(max(12, img.size[0] // 55))
+    caja = dibujo.textbbox((0, 0), texto, font=fuente)
+    ancho = caja[2] - caja[0]
+    alto = caja[3] - caja[1]
+    margen = max(4, img.size[0] // 200)
+    dibujo.rectangle(
+        [margen - 4, margen - 3, margen + ancho + 4, margen + alto + 3],
+        fill=(8, 9, 10, 190),
+    )
+    dibujo.text((margen, margen), texto, fill=(235, 238, 240, 255), font=fuente)
+
+
 def guardar(
     rgb: np.ndarray,
     salida: str | Path,
@@ -871,12 +1005,19 @@ def guardar(
     focos: list[tuple[float, float, tuple[int, int, int]]] | None = None,
     parcelas: list[dict] | None = None,
     panel: tuple[int, int] | None = None,
+    pie: bool = True,
+    sello: str | None = None,
 ) -> tuple[int, int]:
     """Guarda un RGB (h,w,3) con escala, borde opcional y pie. Devuelve (W,H).
 
     `parcelas` pinta el catastro encima (ver `dibujar_parcelas`). `panel` es
     ``(ancho_panel_nativo, separacion_nativa)`` para el compuesto ``comparar``:
     las parcelas van solo sobre el panel derecho.
+
+    `pie=False` evita agregar la banda de texto al final, que cambia el alto del
+    PNG y rompe la correspondencia pixel a pixel con otra imagen (color real
+    contra radar). `sello` deja la informacion compacta dentro de la imagen, sin
+    cambiar el tamano.
     """
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
@@ -914,7 +1055,10 @@ def guardar(
             izquierda=izquierda,
             ancho_panel=ancho_panel,
         )
-    img = _pie(img, lineas)
+    if sello:
+        _sello(img, sello)
+    if pie:
+        img = _pie(img, lineas)
     img.save(salida, "PNG", optimize=True)
     return img.size
 

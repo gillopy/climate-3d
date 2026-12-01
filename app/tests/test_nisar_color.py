@@ -163,6 +163,24 @@ class ContratoDeNombres(unittest.TestCase):
         self.assertIsNotNone(RE_ANTES.search("nisar_cambio_comparar_2400_antes.png"))
         self.assertIsNotNone(RE_DESPUES.search("nisar_cambio_comparar_2400_despues.png"))
 
+    def test_sin_pie_el_color_conserva_el_alto_del_radar(self):
+        # El color real se compara pixel a pixel con el radar: una banda de pie
+        # le agrega filas y lo desalinea (62 px en la corrida real).
+        import nisar
+
+        rgb = np.full((10, 12, 3), 120, dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as carpeta:
+            con_pie = Path(carpeta) / "con.png"
+            sin_pie = Path(carpeta) / "sin.png"
+            ancho_con, alto_con = nisar.guardar(rgb, con_pie, ["linea"], 40.0, 1200)
+            ancho_sin, alto_sin = nisar.guardar(
+                rgb, sin_pie, ["linea"], 40.0, 1200, pie=False, sello="S2"
+            )
+
+        self.assertEqual((ancho_sin, alto_sin), nisar.dimensiones(12, 10, 1200))
+        self.assertEqual(ancho_con, ancho_sin)
+        self.assertGreater(alto_con, alto_sin)
+
 
 @unittest.skipIf(hls is None, "faltan dependencias del venv de la app")
 class BandasDeColorHls(unittest.TestCase):

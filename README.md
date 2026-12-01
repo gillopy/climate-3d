@@ -598,6 +598,9 @@ script del compuesto es [`prototipos/poster_pace_gibs.py`](./prototipos/poster_p
 - **Node 20.19 o superior** y `npm`, sólo para compilar la UI web de la consola:
   `cd app\web; npm install; npm run build`. El pipeline de Python no lo necesita.
 
+El primer arranque hace esto solo: `despliegue\ARRANCAR.bat` crea el `.venv`
+(`uv sync`) y compila la consola web si faltan. Si preferís prepararlo a mano:
+
 ```powershell
 uv sync                                                 # crea/actualiza .venv
 .venv\Scripts\python.exe -c "import cartopy, matplotlib, requests, PIL, eccodes, h5py; print('ok')"

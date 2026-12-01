@@ -225,7 +225,17 @@ function crearGrupo(
   });
 }
 
-export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
+export function CapasAmbientales({
+  mapa,
+  renderizar = true,
+  alCambiarRenderizar,
+}: {
+  mapa: L.Map | null;
+  /** Opt-in: sin esto no se dibuja ningun pane GeoJSON, aunque haya capas tildadas. */
+  renderizar?: boolean;
+  /** Mueve el check "Dibujar en el mapa" que vive como primera fila del panel. */
+  alCambiarRenderizar?: (valor: boolean) => void;
+}) {
   const raizRef = useRef<HTMLDivElement | null>(null);
   const grupos = useRef(new Map<string, L.GeoJSON>());
   const abortos = useRef(new Map<string, AbortController>());
@@ -260,6 +270,8 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
   opacidadRef.current = opacidad;
   const catalogoRef = useRef<CapaInfo[] | null>(catalogo);
   catalogoRef.current = catalogo;
+  const renderizarRef = useRef(renderizar);
+  renderizarRef.current = renderizar;
 
   const porId = useMemo(() => {
     const mapaCapas = new Map<string, CapaInfo>();
@@ -306,6 +318,8 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
     async (capa: CapaInfo) => {
       const mapaActual = mapaRef.current;
       if (!mapaActual) return;
+      // El render es opt-in: con el check apagado no se dibuja nada.
+      if (!renderizarRef.current) return;
       if (!activasRef.current.includes(capa.id)) return;
       const zoom = Math.round(mapaActual.getZoom());
       const turno = (turnos.current.get(capa.id) ?? 0) + 1;
@@ -392,7 +406,7 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
 
   const refrescar = useCallback(() => {
     const mapaActual = mapaRef.current;
-    if (!mapaActual) return;
+    if (!mapaActual || !renderizarRef.current) return;
     for (const id of activasRef.current) {
       const capa = catalogoRef.current?.find((item) => item.id === id);
       if (capa) void cargar(capa);
@@ -400,8 +414,10 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
   }, [cargar]);
 
   // Pane propio por debajo de las huellas NISAR (overlayPane = 400).
+  // Con el render apagado no se crea: no hay nada que dibujar en el mapa.
   useEffect(() => {
     if (!mapa) return;
+    if (!renderizar) return;
     if (!mapa.getPane(PANE)) {
       const pane = mapa.createPane(PANE);
       pane.style.zIndex = "380";
@@ -426,12 +442,13 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
       grupos.current.clear();
       ultimaCaja.current.clear();
     };
-  }, [mapa, refrescar]);
+  }, [mapa, refrescar, renderizar]);
 
   // Alta y baja de capas según los toggles, sin repetir la consulta de una capa ya dibujada.
+  // Con el render apagado la lista de vigentes queda vacia: se dan de baja todas.
   useEffect(() => {
     if (!mapa || !catalogo) return;
-    const vigentes = new Set(activas);
+    const vigentes = new Set(renderizar ? activas : []);
     abortos.current.forEach((control, id) => {
       if (!vigentes.has(id)) control.abort();
     });
@@ -448,12 +465,12 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
       }
       return siguiente;
     });
-    for (const id of activas) {
+    for (const id of vigentes) {
       if (grupos.current.has(id)) continue;
       const capa = catalogo.find((item) => item.id === id);
       if (capa) void cargar(capa);
     }
-  }, [activas, catalogo, mapa, cargar, quitar]);
+  }, [activas, catalogo, mapa, cargar, quitar, renderizar]);
 
   // La opacidad se aplica sobre lo ya dibujado, sin volver a consultar.
   useEffect(() => {
@@ -470,11 +487,12 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
     }
   }, [opacidad, porId]);
 
-  // Atribución de las fuentes activas en el control de Leaflet.
+  // Atribución de las fuentes activas en el control de Leaflet: solo las que
+  // realmente se dibujan (con el render apagado no corresponde acreditar nada).
   useEffect(() => {
     if (!mapa?.attributionControl) return;
     const textos = new Set<string>();
-    for (const id of activas) {
+    for (const id of renderizar ? activas : []) {
       const capa = porId.get(id);
       if (capa) textos.add(capa.atribucion);
     }
@@ -482,7 +500,7 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
     return () => {
       textos.forEach((texto) => mapa.attributionControl.removeAttribution(texto));
     };
-  }, [mapa, activas, porId]);
+  }, [mapa, activas, porId, renderizar]);
 
   useEffect(() => {
     if (!abierto) return;
@@ -565,6 +583,21 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
             </button>
           </header>
 
+          {/* Ajuste de la capa, no una capa mas: va primero, dentro del panel. */}
+          <label className="capas-amb__dibujar">
+            <input
+              type="checkbox"
+              checked={renderizar}
+              onChange={(evento) => alCambiarRenderizar?.(evento.target.checked)}
+            />
+            <span className="capas-amb__dibujar-txt">
+              <span className="capas-amb__dibujar-lbl">Dibujar en el mapa</span>
+              <span className="capas-amb__dibujar-ayuda">
+                Apagado, las capas tildadas quedan sin dibujar.
+              </span>
+            </span>
+          </label>
+
           <p className="capas-amb__intro">
             Datos globales de conservación. Se consultan para el área visible al mover
             el mapa y se cachean en el servidor.
@@ -614,7 +647,9 @@ export function CapasAmbientales({ mapa }: { mapa: L.Map | null }) {
                         <span className="capas-amb__fuente">{capa.fuente}</span>
                         {activa ? (
                           <span className="capas-amb__estado" aria-live="polite">
-                            {estado?.cargando ? (
+                            {!renderizar ? (
+                              "Tildada, sin dibujar"
+                            ) : estado?.cargando ? (
                               "Consultando…"
                             ) : estado?.error ? (
                               <span className="capas-amb__error" title={estado.error}>

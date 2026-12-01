@@ -36,6 +36,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 
 import nisar  # noqa: E402
+import agua  # noqa: E402
 import sentinel2  # noqa: E402
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -115,6 +116,16 @@ def main() -> int:
     ap.add_argument("--max", type=int, default=12)
     ap.add_argument("--out", required=True, help="prefijo de salida (sin extension)")
     ap.add_argument("--fechas", default="", help="IDs separados por coma; vacío = todas")
+    ap.add_argument(
+        "--agua",
+        action="store_true",
+        help="descontar agua permanente (HydroLAKES/HydroRIVERS o --agua-ruta)",
+    )
+    ap.add_argument(
+        "--agua-ruta",
+        default=None,
+        help="GeoJSON/Shapefile de agua; si falta, CLIMATE3D_AGUA o <datos>/agua",
+    )
     ap.add_argument("--geojson", default=None)
     args = ap.parse_args(nisar.argv_bbox(sys.argv[1:]))
 
@@ -287,6 +298,21 @@ def main() -> int:
         )
         & valido
     )
+    # Agua permanente: un estero que baja de nivel en la seca no es dosel
+    # perdido. Se descuenta antes de contar y se informa cuanto se excluyo.
+    agua_mascara, agua_meta = None, {"activa": False}
+    if args.agua:
+        agua_mascara, agua_meta = agua.permanente(
+            xs, ys, epsg, mpp_x, args.agua_ruta
+        )
+        if agua_mascara is not None:
+            agua_meta["ha"] = round(float(agua_mascara.sum()) * area_px_ha, 1)
+            agua_meta["pct"] = round(100.0 * float(agua_mascara.mean()), 2)
+            print(
+                f"agua permanente: {agua_meta['ha']:.0f} ha "
+                f"({agua_meta['pct']:.1f}% del cuadro) excluidas"
+            )
+            cambio &= ~agua_mascara
     cambio_ha = float(cambio.sum()) * area_px_ha
     area_ha = float(valido.sum()) * area_px_ha
     por_fecha: dict[str, float] = {}
@@ -416,6 +442,7 @@ def main() -> int:
             "hv_min_db": hv_min,
             "area_ha": round(area_ha, 1),
             "cambio_ha": round(cambio_ha, 1),
+            "agua": agua_meta,
             "por_fecha": por_fecha,
         },
         "bosque": {

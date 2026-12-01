@@ -50,6 +50,11 @@ comunes").
 
 ### 2. Instalación (una sola vez)
 
+**No hace falta hacer esto a mano**: `despliegue\ARRANCAR.bat` crea el `.venv`
+(`uv sync`) y compila la consola web en el primer arranque, si faltan. Los comandos
+de abajo son el mismo trabajo, paso por paso, para cuando querés controlarlo vos
+(o correr con `ARRANCAR.ps1 -SinInstalar` y fallar en vez de instalar).
+
 ```powershell
 # entorno unico: pipeline y consola juntos (uv lee pyproject.toml + uv.lock)
 uv sync
@@ -824,6 +829,47 @@ El job `nisar_render` despacha por `producto`:
   el check activo y la confirmación apagada, el render sigue siendo solo radar
   más las dos imágenes de color. Si un lado no consigue escena, el log dice el
   motivo y sale el otro lado, sin cortar la corrida.
+  La **calidad del GCOV** se usa de verdad: `mask` (número de subswath),
+  `numberOfLooks` (`--looks-min`, default 1,0; por debajo el valor es
+  interpolación) y `inputDataExceptionMask`, que **es un OR de bits**: el bit 2
+  es sample slip (defecto) y los bits 256/512/1024… marcan foco por
+  polarización (encendidos = datos completamente enfocados = buenos). Leerlo
+  como «distinto de cero = defecto» descartaba el 100 % de las escenas P05036
+  (que traen 768 = HH+HV enfocados). El JSON informa la mediana de miradas por
+  fecha y la **madurez** de la colección: BETA, PROVISIONAL o VALIDATED. Mezclar madureces puede inventar un cambio por
+  reprocesamiento, así que el par lo avisa y `--exigir-madurez` lo corta; una
+  serie mixta siempre corta.
+  Con **`--agua`** se descuenta el agua permanente antes de contar hectáreas.
+  La fuente se prepara una sola vez con `descargar/agua.py`: baja HydroLAKES
+  (lagos ≥ 10 ha) y HydroRIVERS (ríos, que se engordan en metros), y el mosaico
+  de estacionalidad de **JRC Global Surface Water** (meses con agua por píxel),
+  recortado a Paraguay en `<datos>/agua`. Con eso el detector la usa solo; un
+  `CLIMATE3D_AGUA` o `--agua-ruta` explícito manda. `--agua-natural` (Natural
+  Earth 10m) queda solo como demo: marcó el 95 % de un cuadro de bosque.
+  Medido en el Chaco (161/166, 06-25 → 10-11): el agua excluye 7,8 % del cuadro
+  y la pérdida baja de 4.915 a 4.207 ha, pero **no** limpia la vegetación
+  estacional, que no es agua para JRC.
+  En el visor, **Descontar agua permanente** aparece en Cambio y en Serie
+  temporal, y se habilita solo si el backend ve la hidrografía
+  (`agua_fuente` en `/api/nisar/catalog`). **Exigir la misma madurez** corta el
+  par si mezcla BETA, PROVISIONAL y VALIDATED.
+  La **serie** (`--serie a.h5;b.h5;c.h5`, mínimo 3 fechas del mismo track/frame)
+  usa la **primera fecha como referencia**, le resta a cada fecha posterior el
+  corrimiento global (mediana del delta, igual que el par: la calibración y la
+  humedad mueven el histograma entero), exige que la caída se sostenga en todas
+  las posteriores y escribe un PNG con el color por fecha de cambio más
+  `por_fecha` en el JSON. La puerta de bosque (`--hv-min`) se evalúa sobre la
+  referencia, no sobre la fecha de detección: si no, el desmonte fuerte —el que
+  cruza el umbral por abajo— se perdía. La coherencia espacial 3×3 es la misma
+  del modo par, y las hectáreas por fecha suman `perdida_ha` (`sin_fecha_ha`
+  informa lo que la mayoría 3×3 dejó sin fecha, normalmente 0).
+  Con **`--estacional`** cada fecha se mide contra **el mismo mes de otro año**
+  (`--estacional-dias`, default 30, con distancia circular para que
+  diciembre–enero empareje) en vez de contra la primera fecha. Es la respuesta a
+  la fenología: medido en el Chaco, el par mismo-mes (nov-2025 → nov-2026) da
+  9.558 ha y el cruzado (jun-2026 → nov-2026) 33.316 ha. Las fechas sin partner
+  caen en la primera fecha y el JSON lo informa en `estacional.aplicado` y
+  `estacional.pares`.
 - **Serie temporal** (`nisar_serie.py`): usa todas las fechas locales del mismo
   track/frame/colección (mínimo 2), arma la serie de HV/HH/RVI, el compuesto
   mediano y el mapa CUSUM con la fecha de cambio y hectáreas por fecha.

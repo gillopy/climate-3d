@@ -14,10 +14,12 @@ carpeta de descargas y las claves se configuran desde el asistente.
 
 ---
 
-## Opción 1 — directo (Python)
+## Opción 1 - directo (Python)
 
-Doble clic en **`ARRANCAR.bat`**. Pregunta cuatro cosas y arranca en
-**http://127.0.0.1:8000**:
+Doble clic en **`ARRANCAR.bat`**. Si es la primera vez, antes de preguntar nada
+instala lo que falta: el entorno `.venv` (con `uv sync`) y la consola web
+compilada. Necesita internet esa única vez; después arranca directo. Pregunta
+cuatro cosas y levanta la consola en **http://127.0.0.1:8000**:
 
 1. **Dónde descargar**: la carpeta donde van los datos crudos, los productos, las
    salidas y la caché. Enter conserva la que ya está.
@@ -37,6 +39,13 @@ repo**, y se exportan al proceso: los scripts del pipeline las heredan.
 Doble clic en **`ARRANCAR-DOCKER.bat`**. Verifica Docker, carga
 `climate3d-image.tar` si está, y si no compila la imagen (10-20 minutos la primera
 vez). Después abre **http://127.0.0.1:8080**.
+
+La imagen lleva **sellado el commit** con el que se compiló. Si la imagen ya
+existía y no trae un sello comparable con este repo (un `.tar` de origen
+desconocido, un tag mutable o un build hecho a mano), el lanzador **no la arranca**:
+ofrece recompilarla desde esta carpeta. Es a propósito: esa imagen arrancaría con
+tus claves del `.env` y `/data` escribible. `setup.ps1` y `setup.sh` ya exportan el
+sello cuando son ellos los que compilan.
 
 El asistente (`setup.ps1`) pregunta la carpeta y las claves y escribe
 `despliegue\.env`. Para apagarla: `APAGAR.bat` o `docker compose down`.
@@ -61,8 +70,10 @@ nada: `powershell -File despliegue\apagar.ps1 -SoloMirar`.
 
 | Síntoma | Causa | Arreglo |
 | --- | --- | --- |
-| `falta .venv` | no está el entorno de Python | `uv sync` en la raíz del repo |
-| `al .venv le faltan las dependencias` | entorno a medio instalar | `uv sync` |
+| `falta .venv` | se corrió con `-SinInstalar` y no está el entorno | `uv sync` en la raíz del repo (o dejar que `ARRANCAR.bat` lo instale) |
+| `al .venv le faltan las dependencias` | entorno a medio instalar y `-SinInstalar` | `uv sync` |
+| La consola abre en blanco | falta `app\web\dist` y se corrió con `-SinInstalar` | `cd app\web; npm install; npm run build` |
+| `No puedo verificar de donde salio la imagen` | la imagen no trae el sello del commit | decile que sí a recompilar, o `docker image rm climate3d:local` y volvé a ejecutar |
 | `esa carpeta está dentro de OneDrive` | OneDrive sincronizaría varios GB | elegí un disco local (D:, E:) |
 | `Docker no respondió en 3 minutos` | el daemon no arrancó | abrí Docker Desktop y esperá "Engine running" |
 | La app de Docker no carga | todavía está arrancando | esperá 30 s; si sigue, `docker compose logs -f app` |
