@@ -5557,6 +5557,113 @@ form,
   font-variant-numeric: tabular-nums;
 }
 
+/* Datos oficiales del SNC (titular y expedientes) en el panel y el popup. */
+.catastro__oficial {
+  padding: 4px 8px 7px;
+  border-top: 1px dashed var(--line);
+}
+
+.catastro__oficial-btn {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted rgba(192, 132, 252, 0.45);
+  background: transparent;
+  color: var(--iris-hi);
+  font-family: inherit;
+  font-size: 9.5px;
+  cursor: pointer;
+}
+
+.catastro__oficial-btn:hover {
+  color: var(--paper);
+}
+
+.catastro__oficial-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.catastro__oficial-datos {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.catastro__titulares {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.catastro__titulares div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.catastro__titulares dt {
+  color: var(--ash);
+  font-family: var(--narrow);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.catastro__titulares dd {
+  margin: 0;
+  color: var(--paper);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.catastro__expediente,
+.catastro-pop__expediente {
+  padding-left: 7px;
+  border-left: 2px solid var(--line-strong);
+}
+
+.catastro__expediente summary,
+.catastro-pop__expediente summary {
+  color: var(--mist);
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.catastro__expediente summary:hover,
+.catastro-pop__expediente summary:hover {
+  color: var(--paper);
+}
+
+.catastro__movimiento,
+.catastro-pop__movimiento {
+  margin: 3px 0 0;
+  color: var(--fog);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
+
+.catastro-pop__oficial {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.catastro-pop__subtitulo {
+  color: var(--paper);
+  font-family: var(--narrow);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
 .catastro__pie .capas-amb__links span {
   color: var(--fog);
   font-size: 9.5px;

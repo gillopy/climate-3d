@@ -202,8 +202,15 @@ corrida deja la máscara de pérdida como GeoJSON (`<corrida>_perdida.geojson`),
 de **Trabajos** la cruza contra el catastro para listar los inmuebles y verlos en un mapa
 con las parcelas resaltadas.
 
-El dataset **no trae nombre de propietario**: se muestran los identificadores registrales
-del SNC. Detalle, configuración (`CLIMATE3D_CATASTRO`) y límites en
+El shapefile **no trae nombre de propietario**: los identificadores registrales salen de
+ahí. Pero el SNC publica, en su Servicio en Línea, el **titular** y los **expedientes** de
+cada cuenta catastral. El visor los consulta por demanda (`/api/catastro/cuenta` y
+`/api/catastro/expediente`), con caché en disco de 12 h: desde el popup de una parcela o
+desde la lista de inmuebles afectados, **Titular y expedientes** muestra nombre, documento,
+situación y el timeline del expediente. Las cuentas urbanas no publican titulares (el SNC
+responde 401 en `/cuentas-corrientes/propietarios`): en ese caso se avisa, no se inventa.
+Sin red, el mapa y las parcelas siguen funcionando. Detalle, configuración
+(`CLIMATE3D_CATASTRO`, `CLIMATE3D_CATASTRO_TTL`) y límites en
 [`app/README.md`](./app/README.md#catastro-parcelas-fincas-y-matrículas).
 
 ## Correr en Docker

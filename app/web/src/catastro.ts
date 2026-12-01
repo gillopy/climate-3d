@@ -138,3 +138,154 @@ export function analizarPerdida(
     signal,
   }).then((r) => leer<CatastroAfectadas>(r));
 }
+
+// --- datos oficiales del SNC (titulares y expedientes) ----------------------
+
+/** Titular que el SNC publica para una cuenta rural activa. */
+export interface TitularOficial {
+  nombre: string;
+  documento: string;
+}
+
+/** Un expediente de la cuenta, como lo lista el SNC. */
+export interface ExpedienteOficial {
+  numero: string;
+  anho: number;
+  clase: string;
+  certificado: string | null;
+  fecha_ingreso: string | null;
+  fecha_egreso: string | null;
+  situacion: string | null;
+  recurrente: string | null;
+}
+
+/** Un hito del timeline del expediente. */
+export interface MovimientoOficial {
+  fecha: string;
+  hora: string;
+  dependencia: string;
+  actividad: string;
+  observacion: string;
+  requerimiento: string;
+  motivo: string;
+}
+
+/** Respuesta de `/api/catastro/cuenta`. */
+export interface CuentaOficial {
+  disponible: boolean;
+  tipo: "rural" | "urbana" | "expediente" | "";
+  dpto?: string;
+  dist?: number;
+  padron?: string | null;
+  zona?: number | null;
+  mz?: number | null;
+  lote?: number | null;
+  departamento: string;
+  distrito: string;
+  finca: string | null;
+  matricula: string | null;
+  hectareas: number | null;
+  metros_cuadrados: number | null;
+  valor_oficial: number | null;
+  situacion: string | null;
+  titulares: TitularOficial[];
+  expedientes: ExpedienteOficial[];
+  aviso: string | null;
+  fuente: string;
+  fuente_url: string;
+  atribucion: string;
+  cache: string;
+  obtenido: string | null;
+  error: string | null;
+}
+
+/** Respuesta de `/api/catastro/expediente`. */
+export interface ExpedienteOficialDetalle {
+  disponible: boolean;
+  numero: string;
+  anho: number;
+  clase: string;
+  certificado: string | null;
+  fecha_ingreso: string | null;
+  fecha_egreso: string | null;
+  situacion: string | null;
+  recurrente: string | null;
+  departamento: string;
+  distrito: string;
+  cuenta_padron: string | null;
+  movimientos: MovimientoOficial[];
+  aviso: string | null;
+  fuente: string;
+  fuente_url: string;
+  atribucion: string;
+  cache: string;
+  obtenido: string | null;
+  error: string | null;
+}
+
+/** Cuenta a consultar: padrón para rural, zona/manzana/lote para urbana. */
+export interface ConsultaCuenta {
+  dpto: string;
+  dist: number;
+  padron?: string | number | null;
+  zona?: string | number | null;
+  mz?: string | number | null;
+  lote?: string | number | null;
+  refrescar?: boolean;
+}
+
+function distintoDeCero(valor: string | number | null | undefined): boolean {
+  return valor !== null && valor !== undefined && String(valor) !== "0" && valor !== "";
+}
+
+/** Traduce los atributos de una parcela a la consulta que entiende la API. */
+export function consultaDeParcela(props: ParcelaProps): ConsultaCuenta | null {
+  const dist = Number(props.dist);
+  if (!props.dpto || !Number.isFinite(dist) || dist <= 0) return null;
+  if (distintoDeCero(props.padron)) {
+    return { dpto: props.dpto, dist, padron: props.padron };
+  }
+  if (
+    distintoDeCero(props.zona) &&
+    distintoDeCero(props.mz) &&
+    distintoDeCero(props.lote)
+  ) {
+    return {
+      dpto: props.dpto,
+      dist,
+      zona: props.zona,
+      mz: props.mz,
+      lote: props.lote,
+    };
+  }
+  return null;
+}
+
+export function getCuentaOficial(
+  consulta: ConsultaCuenta,
+  signal?: AbortSignal,
+): Promise<CuentaOficial> {
+  const query = new URLSearchParams({
+    dpto: consulta.dpto,
+    dist: String(consulta.dist),
+  });
+  if (distintoDeCero(consulta.padron)) query.set("padron", String(consulta.padron));
+  if (distintoDeCero(consulta.zona)) query.set("zona", String(consulta.zona));
+  if (distintoDeCero(consulta.mz)) query.set("mz", String(consulta.mz));
+  if (distintoDeCero(consulta.lote)) query.set("lote", String(consulta.lote));
+  if (consulta.refrescar) query.set("refrescar", "1");
+  return fetch(`/api/catastro/cuenta?${query}`, { signal }).then((r) =>
+    leer<CuentaOficial>(r),
+  );
+}
+
+export function getExpedienteOficial(
+  numero: string,
+  anho: number,
+  signal?: AbortSignal,
+): Promise<ExpedienteOficialDetalle> {
+  const query = new URLSearchParams({ numero, anho: String(anho) });
+  return fetch(`/api/catastro/expediente?${query}`, { signal }).then((r) =>
+    leer<ExpedienteOficialDetalle>(r),
+  );
+}

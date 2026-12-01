@@ -4,12 +4,18 @@ import type { Feature } from "geojson";
 
 import {
   analizarAfectadas,
+  consultaDeParcela,
   getCatastro,
+  getCuentaOficial,
+  getExpedienteOficial,
   getParcelas,
 } from "../catastro";
 import type {
   CatastroAfectadas,
   CatastroEstado,
+  CuentaOficial,
+  ExpedienteOficial,
+  MovimientoOficial,
   ParcelaProps,
 } from "../catastro";
 import { cajaDeMapa, contiene } from "../mapa";
@@ -184,11 +190,332 @@ export function nodoParcela(props: ParcelaProps, conCopia: boolean): HTMLElement
     nodo.appendChild(boton);
   }
 
+  nodo.appendChild(nodoOficial(props));
+
   const fuente = document.createElement("p");
   fuente.className = "capas-pop__fuente";
   fuente.textContent = "SNC · Servicio Nacional de Catastro";
   nodo.appendChild(fuente);
   return nodo;
+}
+
+/** Botón del popup que trae titular y expedientes recién cuando se piden.
+ *
+ * `nodoParcela` se arma para todas las parcelas dibujadas: consultar el SNC al
+ * crearlas sería una ráfaga de pedidos. Por eso el fetch vive en el click.
+ */
+function nodoOficial(props: ParcelaProps): HTMLElement {
+  const caja = document.createElement("div");
+  caja.className = "catastro-pop__oficial";
+  const consulta = consultaDeParcela(props);
+  if (!consulta) return caja;
+
+  const boton = document.createElement("button");
+  boton.type = "button";
+  boton.className = "capas-pop__enlace";
+  boton.textContent = "Titular y expedientes (SNC)";
+  const contenido = document.createElement("div");
+  caja.append(boton, contenido);
+
+  let pedido = false;
+  boton.addEventListener("click", () => {
+    if (pedido) return;
+    pedido = true;
+    boton.disabled = true;
+    boton.textContent = "Consultando el SNC…";
+    void getCuentaOficial(consulta)
+      .then((datos) => {
+        boton.hidden = true;
+        contenido.replaceChildren(...contenidoOficial(datos));
+      })
+      .catch(() => {
+        boton.disabled = false;
+        boton.textContent = "Titular y expedientes (SNC)";
+        contenido.textContent = "No se pudo consultar el SNC.";
+      });
+  });
+  return caja;
+}
+
+/** Arma los nodos del bloque oficial sin `innerHTML`: los nombres son datos. */
+function contenidoOficial(datos: CuentaOficial): HTMLElement[] {
+  const nodos: HTMLElement[] = [];
+  const titulo = document.createElement("p");
+  titulo.className = "capas-pop__fuente catastro-pop__subtitulo";
+  titulo.textContent = "Datos oficiales · SNC";
+  nodos.push(titulo);
+
+  if (!datos.disponible) {
+    const fallo = document.createElement("p");
+    fallo.className = "capas-pop__fuente";
+    fallo.textContent = datos.error ?? "El SNC no respondió.";
+    nodos.push(fallo);
+    return nodos;
+  }
+
+  if (datos.titulares.length) {
+    const lista = document.createElement("dl");
+    lista.className = "capas-pop__datos";
+    for (const titular of datos.titulares) {
+      const dt = document.createElement("dt");
+      dt.textContent = "Titular";
+      const dd = document.createElement("dd");
+      dd.textContent = [titular.nombre, titular.documento ? `doc. ${titular.documento}` : ""]
+        .filter(Boolean)
+        .join(" · ");
+      lista.append(dt, dd);
+    }
+    nodos.push(lista);
+  } else if (datos.aviso) {
+    const aviso = document.createElement("p");
+    aviso.className = "capas-pop__fuente";
+    aviso.textContent = datos.aviso;
+    nodos.push(aviso);
+  }
+
+  if (datos.expedientes.length) {
+    const subtitulo = document.createElement("p");
+    subtitulo.className = "capas-pop__fuente";
+    subtitulo.textContent = `Expedientes (${datos.expedientes.length})`;
+    nodos.push(subtitulo);
+    for (const expediente of datos.expedientes) {
+      nodos.push(nodoExpedienteOficial(expediente));
+    }
+  }
+
+  const fuente = document.createElement("p");
+  fuente.className = "capas-pop__fuente";
+  fuente.textContent = "Fuente: SNC · consulta pública";
+  nodos.push(fuente);
+  return nodos;
+}
+
+function nodoExpedienteOficial(expediente: ExpedienteOficial): HTMLElement {
+  const detalle = document.createElement("details");
+  detalle.className = "catastro-pop__expediente";
+  const resumen = document.createElement("summary");
+  resumen.textContent = `${expediente.clase || "Expediente"} · ${expediente.numero}/${expediente.anho}`;
+  detalle.appendChild(resumen);
+
+  const meta = document.createElement("p");
+  meta.className = "capas-pop__fuente";
+  meta.textContent =
+    [
+      expediente.certificado ? `cert. ${expediente.certificado}` : "",
+      expediente.fecha_ingreso ? `ingreso ${expediente.fecha_ingreso}` : "",
+      expediente.fecha_egreso ? `egreso ${expediente.fecha_egreso}` : "",
+      expediente.situacion ? `situación ${expediente.situacion}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Sin datos adicionales";
+  detalle.appendChild(meta);
+
+  const movimientos = document.createElement("div");
+  detalle.appendChild(movimientos);
+  resumen.addEventListener("click", () => {
+    if (detalle.dataset.cargado === "1") return;
+    detalle.dataset.cargado = "1";
+    movimientos.textContent = "Cargando movimientos…";
+    void getExpedienteOficial(expediente.numero, expediente.anho)
+      .then((datos) => {
+        if (!datos.disponible) {
+          movimientos.textContent = datos.error ?? "No se pudo leer el expediente.";
+          return;
+        }
+        if (!datos.movimientos.length) {
+          movimientos.textContent = "Sin movimientos publicados.";
+          return;
+        }
+        movimientos.replaceChildren(...datos.movimientos.map(nodoMovimientoOficial));
+      })
+      .catch(() => {
+        movimientos.textContent = "No se pudo leer el expediente.";
+      });
+  });
+  return detalle;
+}
+
+function nodoMovimientoOficial(movimiento: MovimientoOficial): HTMLElement {
+  const nodo = document.createElement("p");
+  nodo.className = "catastro-pop__movimiento";
+  nodo.textContent = [
+    [movimiento.fecha, movimiento.hora].filter(Boolean).join(" "),
+    movimiento.dependencia,
+    movimiento.actividad,
+    movimiento.observacion,
+    movimiento.requerimiento ? `requiere: ${movimiento.requerimiento}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return nodo;
+}
+
+/** Bloque oficial que se usa en la lista de inmuebles afectados. */
+function OficialParcela({ props }: { props: ParcelaProps }) {
+  const consulta = consultaDeParcela(props);
+  const [abierto, setAbierto] = useState(false);
+  const [datos, setDatos] = useState<CuentaOficial | null>(null);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!consulta) return null;
+
+  const alternar = () => {
+    const siguiente = !abierto;
+    setAbierto(siguiente);
+    if (!siguiente || datos || cargando) return;
+    setCargando(true);
+    setError(null);
+    void getCuentaOficial(consulta)
+      .then(setDatos)
+      .catch((exc: unknown) => {
+        setError(
+          exc instanceof Error ? exc.message : "No se pudo consultar el SNC.",
+        );
+      })
+      .finally(() => setCargando(false));
+  };
+
+  return (
+    <div className="catastro__oficial">
+      <button
+        type="button"
+        className="catastro__oficial-btn"
+        aria-expanded={abierto}
+        onClick={alternar}
+      >
+        {cargando
+          ? "Consultando el SNC…"
+          : abierto
+            ? "Ocultar datos oficiales"
+            : "Titular y expedientes"}
+      </button>
+      {abierto ? (
+        cargando ? (
+          <p className="catastro__nota">Consultando el SNC…</p>
+        ) : error ? (
+          <p className="capas-amb__error">{error}</p>
+        ) : datos ? (
+          <OficialCuenta datos={datos} />
+        ) : null
+      ) : null}
+    </div>
+  );
+}
+
+function OficialCuenta({ datos }: { datos: CuentaOficial }) {
+  return (
+    <div className="catastro__oficial-datos">
+      {!datos.disponible ? (
+        <p className="capas-amb__error">
+          {datos.error ?? "El SNC no respondió."}
+        </p>
+      ) : null}
+
+      {datos.titulares.length ? (
+        <dl className="catastro__titulares">
+          {datos.titulares.map((titular, indice) => (
+            <div key={`${titular.nombre}-${indice}`}>
+              <dt>Titular</dt>
+              <dd>
+                {[titular.nombre, titular.documento ? `doc. ${titular.documento}` : ""]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : datos.aviso ? (
+        <p className="catastro__nota">{datos.aviso}</p>
+      ) : null}
+
+      {datos.expedientes.length ? (
+        <>
+          <p className="catastro__nota">
+            Expedientes ({datos.expedientes.length})
+          </p>
+          {datos.expedientes.map((expediente) => (
+            <OficialExpediente
+              key={`${expediente.numero}-${expediente.anho}`}
+              expediente={expediente}
+            />
+          ))}
+        </>
+      ) : null}
+
+      <p className="catastro__nota">Fuente: {datos.fuente}</p>
+    </div>
+  );
+}
+
+function OficialExpediente({ expediente }: { expediente: ExpedienteOficial }) {
+  const [detalle, setDetalle] = useState<{
+    movimientos: MovimientoOficial[];
+  } | null>(null);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const cargar = () => {
+    if (detalle || cargando) return;
+    setCargando(true);
+    setError(null);
+    void getExpedienteOficial(expediente.numero, expediente.anho)
+      .then((datos) => {
+        if (datos.disponible) setDetalle({ movimientos: datos.movimientos });
+        else setError(datos.error ?? "No se pudo leer el expediente.");
+      })
+      .catch(() => setError("No se pudo leer el expediente."))
+      .finally(() => setCargando(false));
+  };
+
+  return (
+    <details
+      className="catastro__expediente"
+      onToggle={(evento) => {
+        if ((evento.target as HTMLDetailsElement).open) cargar();
+      }}
+    >
+      <summary>
+        {expediente.clase || "Expediente"} · {expediente.numero}/{expediente.anho}
+      </summary>
+      <p className="catastro__nota">
+        {[
+          expediente.certificado ? `cert. ${expediente.certificado}` : "",
+          expediente.fecha_ingreso ? `ingreso ${expediente.fecha_ingreso}` : "",
+          expediente.fecha_egreso ? `egreso ${expediente.fecha_egreso}` : "",
+          expediente.situacion ? `situación ${expediente.situacion}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ") || "Sin datos adicionales"}
+      </p>
+      {cargando ? <p className="catastro__nota">Cargando movimientos…</p> : null}
+      {error ? <p className="capas-amb__error">{error}</p> : null}
+      {detalle ? (
+        detalle.movimientos.length ? (
+          detalle.movimientos.map((movimiento, indice) => (
+            <p
+              key={`${movimiento.fecha}-${movimiento.hora}-${indice}`}
+              className="catastro__movimiento"
+            >
+              {[
+                [movimiento.fecha, movimiento.hora].filter(Boolean).join(" "),
+                movimiento.dependencia,
+                movimiento.actividad,
+                movimiento.observacion,
+                movimiento.requerimiento
+                  ? `requiere: ${movimiento.requerimiento}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          ))
+        ) : (
+          <p className="catastro__nota">Sin movimientos publicados.</p>
+        )
+      ) : null}
+    </details>
+  );
 }
 
 /** Umbral de perdida por parcela que viaja al render con catastro, en hectareas. */
@@ -599,9 +926,10 @@ export function CatastroPanel({
           </header>
 
           <p className="capas-amb__intro">
-            Parcelas del Servicio Nacional de Catastro sobre el mapa. El dataset no
-            publica nombre de propietario: el inmueble se identifica por código
-            catastral, finca y matrícula.
+            Parcelas del Servicio Nacional de Catastro sobre el mapa. El shapefile no
+            trae propietario: el inmueble se identifica por código catastral, finca y
+            matrícula. En cada parcela podés consultar el titular y los expedientes
+            que el SNC publica en su servicio en línea.
           </p>
 
           {errorEstado ? (
@@ -843,6 +1171,7 @@ export function CatastroPanel({
                                   : ""}
                               </span>
                             </button>
+                            <OficialParcela props={props} />
                           </li>
                         );
                       })}
