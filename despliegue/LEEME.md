@@ -47,7 +47,7 @@ volumen `/data`): el contenedor lo instala al arrancar.
 Para generarlo una vez: `app\tools\catastro.py --exportar` deja `catastro.gz` y
 su `.sha256` (318 MB → 125 MB).
 
-## Opción 2 — Docker
+## Opción 2 - Docker
 
 Doble clic en **`ARRANCAR-DOCKER.bat`**. Verifica Docker, carga
 `climate3d-image.tar` si está, y si no compila la imagen (10-20 minutos la primera
