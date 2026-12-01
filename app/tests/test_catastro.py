@@ -9,6 +9,9 @@ el cuadro ROI y validación de los endpoints.
 """
 from __future__ import annotations
 
+import gzip
+import shutil
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -26,10 +29,12 @@ try:
 
     from app.api import catastro
     from app.api.main import app
+    from app.tools import catastro as herramienta
 except ImportError:  # pragma: no cover - faltan dependencias del venv de la app
     TestClient = None
     catastro = None
     app = None
+    herramienta = None
 
 _A_4326 = Transformer.from_crs(32721, 4326, always_xy=True) if TestClient else None
 
@@ -259,6 +264,7 @@ class Catastro(unittest.TestCase):
         datos = catastro.estado()
 
         self.assertTrue(datos["disponible"])
+        self.assertEqual(datos["modo"], "shapefile")
         self.assertFalse(datos["indexando"])
         self.assertEqual(datos["parcelas"], 4)
         self.assertEqual(datos["invalidas"], 1)
@@ -267,10 +273,13 @@ class Catastro(unittest.TestCase):
         self.assertEqual(datos["zoom_min"], 5)
 
     def test_sin_dataset_el_estado_lo_explica(self):
+        # Sin shapefile y sin índice no hay nada que servir: el estado lo dice.
+        catastro.ruta_indice().unlink()
         with patch.object(catastro, "raiz_catastro", return_value=self.base / "vacio"):
             datos = catastro.estado()
 
         self.assertFalse(datos["disponible"])
+        self.assertEqual(datos["modo"], "")
         self.assertEqual(datos["parcelas"], 0)
         self.assertIn("CLIMATE3D_CATASTRO", datos["mensaje"])
 
@@ -555,6 +564,141 @@ class Catastro(unittest.TestCase):
 
     def _caja(self, x0: float, y0: float, x1: float, y1: float) -> tuple[float, ...]:
         return catastro._caja(",".join(str(v) for v in self._grados(x0, y0, x1, y1)))  # noqa: SLF001
+
+
+@unittest.skipIf(TestClient is None, "la API necesita las dependencias del venv de la app")
+class IndicePrearmado(unittest.TestCase):
+    """El índice viaja sin el shapefile: se instala y el visor lo sirve igual.
+
+    El shapefile pesa 1,8 GB y no va al repo. Lo que se distribuye es el índice
+    (318 MB, 125 comprimido) y la consulta tiene que funcionar sin el `.shp`.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.shp = crear_shapefile(self.base)
+        self.media = self.base / "media"
+        self.parches = [
+            patch.object(catastro, "raiz_catastro", return_value=self.base / "sin-dataset"),
+            patch.object(catastro, "raiz_media", return_value=self.media),
+        ]
+        for parche in self.parches:
+            parche.start()
+        catastro._ESTADO.update(  # noqa: SLF001 - se reinicia el estado del módulo
+            construyendo=False, progreso=0.0, mensaje="", error=None, inicio=None
+        )
+        # Se arma una vez con el shapefile: de acá en más el índice es el único dato.
+        catastro.construir_indice(self.shp, catastro.ruta_indice())
+        self.cliente = TestClient(app)
+
+    def tearDown(self) -> None:
+        for parche in self.parches:
+            parche.stop()
+        self._tmp.cleanup()
+
+    def test_sin_shapefile_sirve_el_indice_instalado(self):
+        datos = catastro.estado()
+
+        self.assertTrue(datos["disponible"])
+        self.assertEqual(datos["modo"], "indice")
+        self.assertEqual(datos["parcelas"], 4)
+        self.assertFalse(datos["indexando"])
+        self.assertNotIn("CLIMATE3D_CATASTRO", datos["mensaje"])
+
+    def test_el_indice_instalado_responde_una_vista(self):
+        cuerpo = catastro.parcelas(self._caja(455900, 7409900, 456700, 7410300), 15)
+
+        self.assertFalse(cuerpo["requiere_indice"])
+        self.assertEqual(cuerpo["total"], 3)
+
+    def test_un_indice_de_otro_esquema_no_se_sirve(self):
+        self._cambiar_esquema(2)
+
+        datos = catastro.estado()
+
+        self.assertFalse(datos["disponible"])
+        self.assertEqual(datos["modo"], "")
+        self.assertIn("esquema", datos["mensaje"])
+
+    def test_exportar_deja_el_indice_comprimido_y_su_huella(self):
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+
+        self.assertEqual(publicado.suffix, ".gz")
+        self.assertTrue(publicado.is_file())
+        self.assertLess(publicado.stat().st_size, catastro.ruta_indice().stat().st_size)
+        huella = publicado.with_name(publicado.name + ".sha256").read_text(encoding="utf-8")
+        self.assertEqual(huella.split()[0], herramienta._sha256(publicado))
+
+    def test_exportar_rechaza_un_indice_de_otro_esquema(self):
+        self._cambiar_esquema(2)
+
+        with self.assertRaises(ValueError):
+            herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+
+    def test_instalar_devuelve_un_indice_sirvible(self):
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        catastro.ruta_indice().unlink()
+
+        instalado = herramienta.instalar_indice(publicado)
+
+        self.assertEqual(instalado, catastro.ruta_indice())
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+        self.assertEqual(catastro.parcelas(self._caja(455900, 7409900, 456700, 7410300), 15)["total"], 3)
+
+    def test_instalar_rechaza_una_huella_que_no_coincide(self):
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+
+        with self.assertRaises(ValueError):
+            herramienta.instalar_indice(publicado, sha256="0" * 64)
+
+        # El índice que ya estaba no se toca: la instalación es todo o nada.
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_instalar_rechaza_un_indice_de_otro_esquema(self):
+        self._cambiar_esquema(2)
+        publicado = self.base / "publicado" / "catastro.sqlite3.gz"
+        publicado.parent.mkdir(parents=True, exist_ok=True)
+        with catastro.ruta_indice().open("rb") as entrada, gzip.open(publicado, "wb") as salida:
+            shutil.copyfileobj(entrada, salida)
+
+        with self.assertRaises(ValueError):
+            herramienta.instalar_indice(publicado)
+
+    def test_el_endpoint_de_estado_lo_reporta_como_indice(self):
+        respuesta = self.cliente.get("/api/catastro")
+
+        self.assertEqual(respuesta.status_code, 200)
+        cuerpo = respuesta.json()
+        self.assertTrue(cuerpo["disponible"])
+        self.assertEqual(cuerpo["modo"], "indice")
+        self.assertEqual(cuerpo["parcelas"], 4)
+
+    def test_el_endpoint_de_parcelas_responde_sin_shapefile(self):
+        caja = ",".join(str(v) for v in self._grados(455900, 7409900, 456700, 7410300))
+        respuesta = self.cliente.get(f"/api/catastro/parcelas?bbox={caja}&zoom=15")
+
+        self.assertEqual(respuesta.status_code, 200)
+        cuerpo = respuesta.json()
+        self.assertFalse(cuerpo["requiere_indice"])
+        self.assertEqual(cuerpo["total"], 3)
+
+    def _cambiar_esquema(self, valor: int) -> None:
+        con = sqlite3.connect(catastro.ruta_indice())
+        try:
+            con.execute("UPDATE meta SET valor = ? WHERE clave = 'esquema'", (str(valor),))
+            con.commit()
+        finally:
+            con.close()
+
+    def _grados(self, x0: float, y0: float, x1: float, y1: float) -> list[float]:
+        oeste, sur = _A_4326.transform(x0, y0)
+        este, norte = _A_4326.transform(x1, y1)
+        return [round(valor, 6) for valor in (oeste, sur, este, norte)]
+
+    def _caja(self, x0: float, y0: float, x1: float, y1: float) -> tuple[float, ...]:
+        grados = self._grados(x0, y0, x1, y1)
+        return catastro._caja(",".join(str(valor) for valor in grados))  # noqa: SLF001
 
 
 @unittest.skipIf(TestClient is None, "la API necesita las dependencias del venv de la app")

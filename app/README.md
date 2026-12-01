@@ -748,6 +748,24 @@ rehace solo. Para dejarlo listo antes, o reconstruirlo a mano:
 .venv\Scripts\python.exe app\tools\catastro.py --reconstruir
 ```
 
+**Repartir el catastro sin el shapefile.** El índice (318 MB, ~125 MB
+comprimido) viaja solo: quien tiene el dataset lo exporta una vez y quien lo
+recibe lo instala. El visor lo detecta, queda en modo `indice` y consulta
+igual, sin el `.shp` de 1,8 GB.
+
+```powershell
+# quien publica: deja catastro.gz y su .sha256 al lado
+.venv\Scripts\python.exe app\tools\catastro.py --exportar publicado\catastro
+
+# quien recibe: acepta ruta local o URL y verifica huella y esquema
+.venv\Scripts\python.exe app\tools\catastro.py --instalar publicado\catastro.gz --sha256 <huella>
+```
+
+La instalación es todo o nada: si la huella o el esquema del índice no
+coinciden, no pisa el que ya estaba. Con un `.shp` configurado el shapefile
+manda y el índice se rehace cuando cambia. `GET /api/catastro` informa `modo`
+(`shapefile`, `indice`, o vacío cuando no hay nada).
+
 **Calidad del dato**: el export declara EPSG:32721 (UTM 21S) y `.cpg` UTF-8. Un
 puñado de registros viene guardado en grados lon/lat dentro del mismo shapefile:
 se detectan por rango y se reparan (el índice los cuenta). Los que caen fuera de

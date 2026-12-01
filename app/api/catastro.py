@@ -10,8 +10,11 @@ El cuadro ROI del visor se cruza con las parcelas (`POST /afectadas`): devuelve
 cada inmueble con su superficie afectada y la fracción del predio, que es lo que
 permite pasar de "acá hubo pérdida de bosque" a "este padrón / esta finca".
 
-Sin dataset configurado el módulo no inventa nada: el estado explica dónde se
-esperaba el ``.shp`` y la capa queda apagada.
+Sin dataset configurado el módulo no inventa nada, pero sí sirve un índice ya
+publicado: si existe ``catastro.sqlite3`` con el esquema que esta versión
+entiende y no hay ``.shp``, la capa queda en modo ``indice`` (sólo lectura). Es
+el camino para que el catastro viaje sin el shapefile de 1,8 GB
+(``app/tools/catastro.py --exportar`` / ``--instalar``).
 
     CLIMATE3D_CATASTRO=<carpeta o .shp>   (o `comun/rutas.py --catastro ...`)
 """
@@ -546,6 +549,15 @@ def _vigente(meta: dict[str, str], firma: str) -> bool:
     return bool(meta) and meta.get("esquema") == str(ESQUEMA) and meta.get("firma") == firma
 
 
+def _prearmado(meta: dict[str, str]) -> bool:
+    """Índice servible sin el shapefile: vino publicado o lo instaló el usuario.
+
+    Sólo se exige el esquema. La firma del `.shp` no existe en esta máquina y
+    pedirla apagaría la capa en una copia que no tiene el dataset.
+    """
+    return bool(meta) and meta.get("esquema") == str(ESQUEMA)
+
+
 def _construir_en_hilo(shp: Path, db: Path, firma: str) -> None:
     try:
         construir_indice(
@@ -573,9 +585,11 @@ def _construir_en_hilo(shp: Path, db: Path, firma: str) -> None:
 def asegurar_indice() -> dict[str, str]:
     """Meta del índice vigente; si falta o está viejo, lo construye en segundo plano."""
     shp = origen()
-    if shp is None:
-        return {}
     db = ruta_indice()
+    if shp is None:
+        # Sin fuente no hay nada que reconstruir: se acepta el índice instalado.
+        meta = _leer_meta(db)
+        return meta if _prearmado(meta) else {}
     firma = _firma(shp)
     meta = _leer_meta(db)
     if _vigente(meta, firma):
@@ -762,12 +776,31 @@ def _estado_actual() -> dict[str, Any]:
     db = ruta_indice()
     corrida = _estado_construccion()
     meta = _leer_meta(db)
-    disponible = bool(meta) and shp is not None and _vigente(meta, _firma(shp))
+    if shp is not None:
+        modo = "shapefile"
+        disponible = _vigente(meta, _firma(shp))
+    elif _prearmado(meta):
+        # Índice distribuido: no hay `.shp` y no hace falta.
+        modo = "indice"
+        disponible = True
+    else:
+        modo = ""
+        disponible = False
+
     if shp is None:
-        mensaje = (
-            "No hay dataset de catastro configurado. Apuntá CLIMATE3D_CATASTRO "
-            f"al .shp o a su carpeta (hoy: {raiz_catastro()})."
-        )
+        if disponible:
+            mensaje = "Índice de catastro listo (instalado, sin shapefile de origen)"
+        elif meta:
+            mensaje = (
+                "El índice de catastro es de otro esquema: reinstalalo con "
+                "`app\\tools\\catastro.py --instalar` o apuntá CLIMATE3D_CATASTRO al .shp."
+            )
+        else:
+            mensaje = (
+                "No hay dataset de catastro configurado. Apuntá CLIMATE3D_CATASTRO "
+                f"al .shp o a su carpeta (hoy: {raiz_catastro()}), o instalá el índice "
+                "publicado con `app\\tools\\catastro.py --instalar`."
+            )
     elif meta and not disponible and not corrida["construyendo"]:
         mensaje = "El shapefile cambió: hay que reconstruir el índice."
     else:
@@ -776,6 +809,7 @@ def _estado_actual() -> dict[str, Any]:
         )
     return {
         "disponible": disponible,
+        "modo": modo,
         "indexando": bool(corrida["construyendo"]),
         "progreso": float(corrida["progreso"]),
         "mensaje": mensaje,

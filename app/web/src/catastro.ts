@@ -5,6 +5,8 @@ import type { Caja } from "./nisar";
 /** Estado del dataset y del índice de catastro en el servidor. */
 export interface CatastroEstado {
   disponible: boolean;
+  /** `shapefile` cuando hay `.shp` de origen, `indice` cuando se instaló solo el índice. */
+  modo: "shapefile" | "indice" | "";
   indexando: boolean;
   progreso: number;
   mensaje: string;
