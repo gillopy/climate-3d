@@ -107,25 +107,60 @@ def _descomprimir(comprimido: Path, destino: Path) -> None:
         ) from exc
 
 
+def _huella_publicada(origen: Path) -> str | None:
+    """La huella que `exportar_indice` deja al lado del archivo, si está.
+
+    Copiar el `.gz` junto con su `.sha256` hace que una transferencia cortada se
+    rechace sin que el usuario tenga que pasar la huella a mano.
+
+    Sólo se acepta una huella cruda de 64 hexadecimales: un sidecar en formato
+    BSD (`SHA256 (x) = ...`) tomaría la palabra "sha256" como huella y fallaría
+    siempre, así que mejor ignorarlo.
+    """
+    sidecar = Path(origen).with_name(f"{Path(origen).name}.sha256")
+    if not sidecar.is_file():
+        return None
+    try:
+        texto = sidecar.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not texto:
+        return None
+    huella = texto.split()[0].lower()
+    if len(huella) != 64 or any(caracter not in "0123456789abcdef" for caracter in huella):
+        return None
+    return huella
+
+
 def instalar_indice(origen: str | Path, sha256: str | None = None) -> Path:
     """Instala un índice publicado en `<MEDIA>/catastro`, sin el shapefile.
 
     Acepta ruta local o URL, y el `.gz` que deja `exportar_indice` o el
-    `.sqlite3` crudo. Verifica huella (si se pasa) y esquema antes de pisar el
-    índice que ya estaba: la instalación es todo o nada.
+    `.sqlite3` crudo. Verifica huella y esquema antes de pisar el índice que ya
+    estaba: la instalación es todo o nada. Si no se pasa huella y el archivo es
+    local, se usa el `.sha256` que esté a su lado.
     """
     db = catastro.ruta_indice()
     db.parent.mkdir(parents=True, exist_ok=True)
     recibido = db.with_name("catastro.recibido")
     suelto = db.with_name("catastro.recibido.sqlite3")
+    esperado = (sha256 or "").strip().lower()
+    if not esperado and not str(origen).startswith(("http://", "https://")):
+        esperado = _huella_publicada(Path(origen)) or ""
     try:
         _traer(str(origen), recibido)
-        if sha256:
+        if esperado:
             real = _sha256(recibido)
-            esperado = sha256.strip().lower()
             if real != esperado:
+                # Con la huella tomada del .sha256 que esta al lado, el motivo
+                # mas probable es un par desactualizado: el .gz nuevo y la huella
+                # vieja. Sin la pista, el arranque falla en silencio cada vez.
+                pista = "" if sha256 else (
+                    " (el .sha256 de al lado es de otra version: bajalo junto "
+                    "con el .gz o borralo)"
+                )
                 raise ValueError(
-                    f"la huella no coincide: se esperaba {esperado} y vino {real}"
+                    f"la huella no coincide: se esperaba {esperado} y vino {real}{pista}"
                 )
         with recibido.open("rb") as archivo:
             comprimido = archivo.read(2) == b"\x1f\x8b"

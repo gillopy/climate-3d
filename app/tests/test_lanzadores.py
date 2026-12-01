@@ -28,7 +28,7 @@ def _cuerpo(nombre: str) -> str:
 
 class LosLanzadores(unittest.TestCase):
     def test_ninguno_espera_una_tecla(self) -> None:
-        for nombre in ("ARRANCAR.bat", "APAGAR.bat", "ARRANCAR-DOCKER.bat"):
+        for nombre in ("ARRANCAR.bat", "APAGAR.bat", "ARRANCAR-DOCKER.bat", "INSTALAR-CATASTRO.bat"):
             with self.subTest(lanzador=nombre):
                 self.assertNotIn("pause", _cuerpo(nombre))
 
@@ -49,9 +49,55 @@ class LosLanzadores(unittest.TestCase):
 
     def test_los_bat_van_con_crlf(self) -> None:
         # .gitattributes pide CRLF para *.bat: con LF, `goto` se porta raro.
-        for nombre in ("ARRANCAR.bat", "APAGAR.bat", "ARRANCAR-DOCKER.bat"):
+        for nombre in (
+            "ARRANCAR.bat",
+            "APAGAR.bat",
+            "ARRANCAR-DOCKER.bat",
+            "INSTALAR-CATASTRO.bat",
+        ):
             with self.subTest(lanzador=nombre):
                 self.assertIn(b"\r\n", (DESPLIEGUE / nombre).read_bytes())
+
+
+class ElInstaladorDeCatastro(unittest.TestCase):
+    """Un .bat para dejar el catastro instalado sin abrir el visor."""
+
+    def setUp(self) -> None:
+        self.bat = _cuerpo("INSTALAR-CATASTRO.bat")
+        self.ps1 = (DESPLIEGUE / "INSTALAR-CATASTRO.ps1").read_text(encoding="utf-8")
+
+    def test_propaga_el_errorlevel_del_ps1(self) -> None:
+        # La espera deja errorlevel en cero: hay que guardarlo antes.
+        self.assertLess(
+            self.bat.index('set "codigo=%errorlevel%"'), self.bat.index("ping -n")
+        )
+        self.assertIn("exit /b %codigo%", self.bat)
+
+    def test_llama_al_ps1_que_esta_al_lado(self) -> None:
+        self.assertIn("INSTALAR-CATASTRO.ps1", self.bat)
+
+    def test_los_dos_van_con_crlf(self) -> None:
+        for nombre in ("INSTALAR-CATASTRO.bat", "INSTALAR-CATASTRO.ps1"):
+            with self.subTest(archivo=nombre):
+                self.assertIn(b"\r\n", (DESPLIEGUE / nombre).read_bytes())
+
+    def test_busca_el_archivo_donde_lo_deja_el_usuario(self) -> None:
+        for esperado in ("catastro.gz", "catastro.sqlite3"):
+            with self.subTest(buscado=esperado):
+                self.assertIn(esperado, self.ps1)
+
+    def test_acepta_una_ruta_a_mano(self) -> None:
+        self.assertIn("param(", self.ps1)
+        self.assertIn("[string]$Archivo", self.ps1)
+
+    def test_sin_venv_explica_que_hacer(self) -> None:
+        # El instalador usa el Python del repo: sin .venv no hay indice que leer.
+        self.assertIn("ARRANCAR.bat", self.ps1)
+        self.assertIn(".venv", self.ps1)
+
+    def test_usa_el_mismo_instalador_que_la_api(self) -> None:
+        self.assertIn("catastro.py", self.ps1)
+        self.assertIn("--instalar", self.ps1)
 
 
 class ElLanzadorDeDocker(unittest.TestCase):

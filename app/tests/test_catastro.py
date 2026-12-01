@@ -685,6 +685,8 @@ class IndicePrearmado(unittest.TestCase):
 
     def test_instalar_rechaza_un_gz_cortado(self):
         publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        # Sin el .sha256 al lado, el corte lo tiene que detectar el descompresor.
+        publicado.with_name(publicado.name + ".sha256").unlink(missing_ok=True)
         mitad = publicado.stat().st_size // 2
         with publicado.open("r+b") as archivo:
             archivo.truncate(mitad)
@@ -694,6 +696,76 @@ class IndicePrearmado(unittest.TestCase):
 
         # Sin el catch, un EOFError llegaba como traceback al lanzador.
         self.assertIn("incompleto", str(contexto.exception))
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_instalar_usa_la_huella_que_esta_al_lado(self):
+        # exportar_indice deja el .sha256 al lado: copiar los dos alcanza.
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        self.assertTrue(publicado.with_name(publicado.name + ".sha256").is_file())
+        catastro.ruta_indice().unlink()
+
+        herramienta.instalar_indice(publicado)
+
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_una_huella_lateral_que_no_coincide_no_pisa_el_indice(self):
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        publicado.with_name(publicado.name + ".sha256").write_text(
+            f"{'0' * 64}  {publicado.name}\n", encoding="utf-8"
+        )
+
+        with self.assertRaises(ValueError):
+            herramienta.instalar_indice(publicado)
+
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_la_huella_lateral_se_calcula_sobre_lo_recibido(self):
+        # Un .gz tocado despues de publicarse: el .sha256 de al lado lo delata
+        # ANTES de descomprimir. Si el sidecar se ignorara, esto instalaria un
+        # indice roto y pisaria el bueno.
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        self.assertEqual(
+            herramienta._huella_publicada(publicado), herramienta._sha256(publicado)
+        )
+        with publicado.open("r+b") as archivo:
+            archivo.seek(10)
+            original = archivo.read(1)
+            archivo.seek(10)
+            archivo.write(bytes([original[0] ^ 0xFF]))
+
+        with self.assertRaises(ValueError) as contexto:
+            herramienta.instalar_indice(publicado)
+
+        self.assertIn("huella no coincide", str(contexto.exception))
+        # Y el aviso dice que el .sha256 quedo viejo, no solo que no coincide.
+        self.assertIn("otra version", str(contexto.exception))
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_la_huella_explicita_manda_sobre_el_sha256_lateral(self):
+        # --sha256 es la huella que eligio el usuario: un sidecar rancio no la pisa.
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        buena = herramienta._sha256(publicado)
+        publicado.with_name(publicado.name + ".sha256").write_text(
+            f"{'0' * 64}  {publicado.name}\n", encoding="utf-8"
+        )
+        catastro.ruta_indice().unlink()
+
+        herramienta.instalar_indice(publicado, sha256=buena)
+
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
+    def test_un_sha256_de_formato_bsd_se_ignora(self):
+        # `SHA256 (x) = ...` haria que "sha256" se tome como huella y falle
+        # siempre; mejor ignorar el sidecar que romper el arranque.
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        publicado.with_name(publicado.name + ".sha256").write_text(
+            f"SHA256 ({publicado.name}) = {'0' * 64}\n", encoding="utf-8"
+        )
+        catastro.ruta_indice().unlink()
+
+        self.assertIsNone(herramienta._huella_publicada(publicado))
+        herramienta.instalar_indice(publicado)
+
         self.assertEqual(catastro.estado()["parcelas"], 4)
 
     def _cambiar_esquema(self, valor: int) -> None:

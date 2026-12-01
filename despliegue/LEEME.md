@@ -8,6 +8,7 @@ carpeta de descargas y las claves se configuran desde el asistente.
 | `ARRANCAR.bat` | **el que usás todos los días**: arranca la consola con Python |
 | `ARRANCAR-DOCKER.bat` | la misma app dentro de Docker (no necesita Python ni Node) |
 | `APAGAR.bat` | apaga lo que esté corriendo: el contenedor de Docker **o** la consola nativa (los datos quedan) |
+| `INSTALAR-CATASTRO.bat` | instala el índice del catastro una vez, sin abrir el visor |
 | `setup.ps1` / `setup.sh` | el asistente de Docker: carpeta, claves y `docker compose up` |
 | `env.example` | contrato de variables, por si armás el `.env` a mano |
 | `Dockerfile`, `docker-compose.yml`, `entrypoint.sh` | la imagen |
@@ -40,6 +41,10 @@ El shapefile del catastro del SNC (1,8 GB) no viaja en el repo. El índice ya
 armado sí: dejá `catastro.gz` en la raíz del repo (o en `despliegue\`) y el
 lanzador lo instala solo la primera vez. Si no está, la app arranca igual y el
 panel de catastro queda apagado.
+
+Si preferís instalarlo sin abrir el visor (o ya lo tenías abierto y no lo
+encontró), doble clic en **`INSTALAR-CATASTRO.bat`**: busca el archivo, verifica
+la huella si está el `.sha256` al lado y lo deja listo.
 
 En Docker, dejá el mismo `catastro.gz` dentro de la carpeta `DATA_DIR` (el
 volumen `/data`): el contenedor lo instala al arrancar.
