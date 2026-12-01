@@ -724,10 +724,24 @@ NISAR. Es la pieza que traduce "acá hubo pérdida de bosque" a "este inmueble":
   **Trabajos** lo publica como archivo y ofrece **Cruzar con catastro**, que manda
   ese polígono —no el cuadro ROI— a `/api/catastro/afectadas` y lista los
   inmuebles con la pérdida real adentro, con mapa de parcelas y popup del SNC.
-- **Sin nombre de propietario**: el export del SNC no trae dueños. `nombre_obj`
-  es manzana/lote y `parc_usrin`/`parc_usrac` son códigos de usuario del sistema,
-  no personas. El panel muestra los identificadores registrales, que son los que
-  el SNC usa para llegar al expediente; no inventa nombres.
+- **Sin nombre de propietario en el shapefile**: el export del SNC no trae dueños.
+  `nombre_obj` es manzana/lote y `parc_usrin`/`parc_usrac` son códigos de usuario
+  del sistema, no personas. Los identificadores registrales del índice son la
+  llave para llegar al titular y al expediente en el servicio en línea.
+- **Titular y expedientes (consulta oficial)**: `GET /api/catastro/cuenta` toma
+  `dpto`/`dist` + `padron` (rural) o `zona`/`mz`/`lote` (urbana), consulta el
+  backend público del SNC y devuelve `titulares` (nombre y documento),
+  `expedientes` y la situación de la cuenta. `GET /api/catastro/expediente` con
+  `numero`/`anho` devuelve el detalle y el timeline de movimientos. Las respuestas
+  se cachean 12 h en `<MEDIA>/catastro/oficial.sqlite3` (ajustable con
+  `CLIMATE3D_CATASTRO_TTL`, en segundos) y `?refrescar=1` saltea la caché. Si el
+  SNC no responde, la API devuelve 200 con `disponible: false` y el visor sigue.
+  Las cuentas urbanas no publican titulares: la API lo avisa en `aviso`.
+
+  La consulta es **una cuenta por vez**, con ~0,4 s entre pedidos: el SNC no
+  ofrece endpoint masivo y su backend no está documentado, así que se trata como
+  best-effort. Solo se muestra lo que el SNC ya publica en su consulta pública;
+  no se arma una base de titulares ni búsqueda por persona.
 
 **Configuración (una sola vez).** El shapefile pesa ~167 MB más 1,7 GB de DBF y
 tiene 1.062.544 parcelas, así que no va al repo. Se apunta con
