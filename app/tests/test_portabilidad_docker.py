@@ -80,6 +80,28 @@ class ArtefactosDelContenedor(unittest.TestCase):
         lock = (RAIZ / "uv.lock").read_text(encoding="utf-8")
         self.assertIn('name = "cdsapi"', lock)
 
+    def test_el_python_queda_acotado_a_una_version_con_wheels(self) -> None:
+        # `uv` instala el Python mas nuevo que permita requires-python: en una PC
+        # sin Python era 3.15. Ahi h5py 3.16 no publica wheel para Windows, uv lo
+        # compila desde fuente y muere con "could not find module hdf5.dll". El
+        # tope hace que elija 3.14 (o baje 3.13) y encima recrea un .venv que ya
+        # exista con 3.15. El lock tiene que decir lo mismo o `uv sync --frozen`
+        # (lo que usa la imagen de Docker) se niega a instalar.
+        def acotado(texto: str) -> str:
+            for linea in texto.splitlines():
+                if linea.startswith("requires-python"):
+                    return linea.replace(" ", "")
+            return ""
+
+        self.assertEqual(
+            acotado((RAIZ / "pyproject.toml").read_text(encoding="utf-8")),
+            'requires-python=">=3.12,<3.15"',
+        )
+        self.assertEqual(
+            acotado((RAIZ / "uv.lock").read_text(encoding="utf-8")),
+            'requires-python=">=3.12,<3.15"',
+        )
+
     def test_el_runtime_trae_las_librerias_que_pide_rasterio(self) -> None:
         # rasterio trae sus propias GDAL y las carga en tiempo de ejecucion: el
         # paquete se instalaba bien, pero `import rasterio` moria con
@@ -160,6 +182,12 @@ class ElPrimerArranque(unittest.TestCase):
     def test_instala_el_entorno_y_no_muere_por_falta_de_venv(self) -> None:
         self.assertIn("uv sync", self.texto)
         self.assertLess(self.texto.index("uv sync"), self.texto.index("-m uvicorn"))
+
+    def test_un_venv_a_medias_no_cuenta_como_listo(self) -> None:
+        # `uv sync` puede morir a mitad (por ejemplo compilando h5py) y dejar un
+        # .venv con fastapi pero sin el pipeline: importar la consola lo daria
+        # por bueno y el job fallaria despues. El chequeo real es contra el lock.
+        self.assertIn("uv sync --frozen --check", self.texto)
 
     def test_puede_instalar_uv_si_la_maquina_no_lo_tiene(self) -> None:
         # Es la única pieza que hay que traer: uv baja también el Python 3.12+.

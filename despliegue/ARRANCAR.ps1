@@ -120,20 +120,33 @@ $rutasNpm = @(
 )
 
 $python = Join-Path $raizRepo '.venv\Scripts\python.exe'
+$uv = $null
 $entornoListo = $false
 if (Test-Path -LiteralPath $python) {
     & $python -c "import fastapi, uvicorn" 2>$null | Out-Null
     $entornoListo = ($LASTEXITCODE -eq 0)
+    if ($entornoListo) {
+        # Importar la consola no alcanza: `uv sync` puede morir a mitad de camino
+        # (por ejemplo compilando h5py) y dejar un .venv con fastapi pero sin el
+        # pipeline; arrancaria y fallaria despues, en el job. `uv sync --check`
+        # compara el .venv contra el lock. Si uv no esta, queda el chequeo por
+        # imports: no se puede verificar mejor sin el.
+        $uv = Buscar-Ejecutable 'uv' $rutasUv
+        if ($uv) {
+            & $uv sync --frozen --check 2>$null | Out-Null
+            $entornoListo = ($LASTEXITCODE -eq 0)
+        }
+    }
 }
 
 if (-not $entornoListo) {
     if ($SinInstalar) {
         if (Test-Path -LiteralPath $python) {
-            Fallar 'al .venv le faltan las dependencias de la consola. Corre: uv sync'
+            Fallar 'al .venv le faltan dependencias del pipeline o quedo a medias. Corre: uv sync'
         }
         Fallar 'falta .venv en la raiz del repo. Es el unico entorno: pipeline y consola. Ver app\README.md.'
     }
-    $uv = Buscar-Ejecutable 'uv' $rutasUv
+    if (-not $uv) { $uv = Buscar-Ejecutable 'uv' $rutasUv }
     if (-not $uv) {
         Paso 'Entorno: falta uv, el instalador del entorno de Python'
         Instalar-ConWinget 'astral-sh.uv' 'uv' | Out-Null
@@ -143,9 +156,9 @@ if (-not $entornoListo) {
         Fallar 'no pude instalar uv. Instalalo a mano: winget install astral-sh.uv (o pip install uv) y volve a ejecutar.'
     }
     Paso 'Instalando el entorno de Python (uv sync: la primera vez tarda unos minutos)'
-    & $uv sync | Out-Host
+    & $uv sync --frozen | Out-Host
     if ($LASTEXITCODE -ne 0) {
-        Fallar 'uv sync fallo. Revisa la salida de arriba: suele ser red o espacio en disco.'
+        Fallar 'uv sync fallo. Revisa la salida de arriba: red, espacio en disco o un uv.lock desactualizado.'
     }
     if (-not (Test-Path -LiteralPath $python)) {
         Fallar "uv sync termino pero no encontre '$python'."

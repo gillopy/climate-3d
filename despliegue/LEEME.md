@@ -71,7 +71,8 @@ nada: `powershell -File despliegue\apagar.ps1 -SoloMirar`.
 | Síntoma | Causa | Arreglo |
 | --- | --- | --- |
 | `falta .venv` | se corrió con `-SinInstalar` y no está el entorno | `uv sync` en la raíz del repo (o dejar que `ARRANCAR.bat` lo instale) |
-| `al .venv le faltan las dependencias` | entorno a medio instalar y `-SinInstalar` | `uv sync` |
+| `al .venv le faltan dependencias del pipeline o quedo a medias` | entorno a medio instalar y `-SinInstalar` | `uv sync` |
+| `uv sync` falla con `could not find module hdf5.dll` | el `.venv` quedó con un Python sin wheels (3.15) | volvé a ejecutar `ARRANCAR.bat`: recrea el entorno en 3.14 |
 | La consola abre en blanco | falta `app\web\dist` y se corrió con `-SinInstalar` | `cd app\web; npm install; npm run build` |
 | `No puedo verificar de donde salio la imagen` | la imagen no trae el sello del commit | decile que sí a recompilar, o `docker image rm climate3d:local` y volvé a ejecutar |
 | `esa carpeta está dentro de OneDrive` | OneDrive sincronizaría varios GB | elegí un disco local (D:, E:) |

@@ -29,7 +29,7 @@ PowerShell no molesta.
 
 | Cosa | Versión | Para qué |
 | --- | --- | --- |
-| Python | 3.12 o superior (probado con 3.14.2) | el backend |
+| Python | 3.12 a 3.14 (probado con 3.14.2) | el backend |
 | Node.js + npm | Node 20.19 o superior (probado con 24.15.0) | compilar el frontend |
 | `.venv` de la raíz | — | un solo entorno: pipeline y consola |
 | carpeta de datos | — | los `.nc` / `.npz` ya descargados |
@@ -174,6 +174,7 @@ El asistente además apunta `TEMP`/`TMP` a `<raíz>\.tmp`: los temporales de los
 | Síntoma | Causa | Solución |
 | --- | --- | --- |
 | `No module named uvicorn` | el `.venv` se creó sin la parte web | `uv sync` |
+| `uv sync` falla con `could not find module hdf5.dll` | el `.venv` quedó con un Python sin wheels (3.15) | volvé a ejecutar `uv sync`: lo recrea con 3.14 |
 | `[Errno 10048] error while attempting to bind ... :8000` | el puerto ya está ocupado por otra instancia | cerrá la otra terminal o usá `--port 8001` |
 | La página dice "Falta el build del frontend" | no corriste `npm run build` | `cd app\web; npm run build` |
 | Indicador `pipeline listo` apagado / `repo_ready: false` | falta el `.venv` de la raíz | `python -m venv .venv` y `uv sync` (es pesado) |

@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "Pipeline satelital y consola interactiva: descarga, render y animacion de productos meteorologicos."
 readme = "README.md"
 # numpy 2.5 (y el resto de los pins) piden 3.12+: 3.11 ya no resuelve.
-requires-python = ">=3.12"
+# Tope 3.15: uv instala el Python mas nuevo que permita este rango, y en una PC
+# sin Python eso era 3.15. Ahi h5py 3.16 todavia no publica wheel para Windows y
+# uv lo compila desde fuente: muere con "could not find module hdf5.dll". 3.14 y
+# 3.13 si tienen wheels (Docker compila con 3.13). Con el tope, uv elige 3.14 y
+# ademas recrea un .venv que ya exista con 3.15.
+requires-python = ">=3.12,<3.15"
 
 # Un solo entorno: el pipeline (cartopy, xarray, h5py, eccodes...) y la consola
 # (FastAPI + uvicorn) comparten el mismo .venv. Lo fija `uv.lock`.

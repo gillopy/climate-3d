@@ -592,7 +592,8 @@ script del compuesto es [`prototipos/poster_pace_gibs.py`](./prototipos/poster_p
 
 ## Requisitos
 
-- Python 3.12 o superior y el entorno `.venv` de la raíz.
+- Python 3.12 a 3.14 y el entorno `.venv` de la raíz (`ARRANCAR.bat` lo instala
+  si falta).
 - Las dependencias están en [`pyproject.toml`](./pyproject.toml) y fijadas, versión por
   versión, en [`uv.lock`](./uv.lock): se instalan con [uv](https://docs.astral.sh/uv/).
 - **Node 20.19 o superior** y `npm`, sólo para compilar la UI web de la consola:
