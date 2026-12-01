@@ -67,9 +67,9 @@ a paso.
 
 Los `.nc` pesan varios GB y las salidas también, así que **no van al repo**. Las raíces las
 define un solo archivo, [`comun/rutas.py`](./comun/rutas.py): una instalación nueva usa
-`~/climate3d/datos` (en el contenedor, `/data`). La ruta histórica
-`D:\Users\guill\dataset era5` se sigue leyendo **sólo si ya existe** en la máquina, para no
-mudarle la carpeta a quien la tenía así.
+`~/climate3d/datos` (en el contenedor, `/data`), y el asistente de arranque guarda la que
+elijas. No hay rutas del autor como fallback: una carpeta que exista de casualidad en otra
+máquina nunca se usa sola.
 
 Si tus datos están en otro lado, no toques código:
 

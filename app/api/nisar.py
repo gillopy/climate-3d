@@ -515,7 +515,7 @@ def _datos() -> Path:
 
 
 def _raiz_nisar() -> Path:
-    """Raiz de los .h5 NISAR: ``CLIMATE3D_NISAR`` o ``E:\\nisar`` en Windows.
+    """Raiz de los .h5 NISAR: ``<datos>/nisar`` (``CLIMATE3D_NISAR`` manda).
 
     Los GCOV pesan ~1.9 GB, asi que viven fuera de la raiz de datos general.
     """

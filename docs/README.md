@@ -22,6 +22,6 @@ los pósteres y las animaciones.
   - `goes_truecolor_globo_2026-10-24T1950.png` — color real de GOES-19 (C01 + C02 + C03).
   - `pace_truecolor_2026-10-24.png` — color real de PACE/OCI (compuesto de 8 días).
 
-Los originales se escriben en `D:\Users\guill\dataset era5\salidas`; acá se copian
+Los originales se escriben en `<DATOS>\salidas`; acá se copian
 solo los que queremos publicar. Los MP4 y los GIF no se versionan (pesan mucho y se
 regeneran con los scripts).

@@ -50,8 +50,9 @@ cambia sin tocar código:
 $env:CLIMATE3D_DATOS = "D:\mi\carpeta\datos"
 ```
 
-Por defecto apunta a `D:\Users\guill\dataset era5`. Ahí viven los `.nc`/`.npz`
-de entrada y `salidas/` con los PNG, frames y videos.
+Por defecto apunta a `~/climate3d/datos` (o a la que el asistente guardó en
+`config.json`). Ahí viven los `.nc`/`.npz` de entrada y `salidas/` con los PNG,
+frames y videos.
 
 ---
 
@@ -99,7 +100,7 @@ El infrarrojo limpio (10.3 µm) del GOES-East. Es el flujo base del repo.
     --n 432 --px 720 --globo --centro -73 -18 --paleta clean_ir
 
 # 4) El MP4
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_G19_2026-10-02T0000_432f_720px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_G19_2026-10-02T0000_432f_720px" --fps 12.5
 ```
 
 - `--tope` en `cuadros_goes.py` baja la resolución del **campo leído** (no del

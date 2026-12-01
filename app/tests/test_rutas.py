@@ -31,31 +31,22 @@ class RaizPortable(unittest.TestCase):
     """Sin configuración, la raíz no puede ser una ruta personal del autor."""
 
     def test_el_default_vive_en_la_carpeta_del_usuario(self):
-        from pathlib import Path
-
-        with mock.patch.object(rutas, "_ruta_legada_existe", return_value=False):
-            raiz = rutas.raiz_datos({}, "nt")
+        # Esta PC tiene `D:\\Users\\guill\\dataset era5` de verdad: antes el fallback
+        # "histórico" la elegía sola y cualquiera con un D: clonado terminaba
+        # escribiendo ahí. Una ruta del autor no puede ser default de nadie.
+        raiz = rutas.raiz_datos({}, "nt")
 
         self.assertEqual(raiz, Path.home() / "climate3d" / "datos")
         self.assertNotIn("guill", str(raiz))
+        self.assertNotIn("dataset era5", str(raiz))
 
     def test_el_default_respeta_la_plataforma_preguntada(self):
         # Resolver por `os.name` devolvía la ruta del host aunque se preguntara por
         # otra plataforma: el contenedor tiene que ver `/data`, no el home de Windows.
-        with mock.patch.object(rutas, "_ruta_legada_existe", return_value=False):
-            raiz = rutas.raiz_datos({}, "posix")
+        raiz = rutas.raiz_datos({}, "posix")
 
         # Se compara como Path: en Windows `Path("/data")` se imprime `\data`.
         self.assertEqual(raiz, pathlib.Path(rutas.RUTA_CONTENEDOR))
-
-    def test_una_instalacion_vieja_conserva_su_ruta(self):
-        from pathlib import Path
-
-        with mock.patch.object(rutas, "_ruta_legada_existe", return_value=True):
-            raiz = rutas.raiz_datos({}, "nt")
-
-        self.assertEqual(raiz, Path(rutas.RUTA_LEGADA))
-        self.assertTrue((raiz / "nisar").as_posix().endswith("nisar"))
 
 
 class RaizDeDatos(unittest.TestCase):
@@ -68,13 +59,15 @@ class RaizDeDatos(unittest.TestCase):
 
     def test_una_variable_vacia_no_pisa_el_default(self) -> None:
         self.assertEqual(
-            rutas.raiz_datos({"CLIMATE3D_DATOS": "   "}, "nt"), Path(rutas.RUTA_LEGADA)
+            rutas.raiz_datos({"CLIMATE3D_DATOS": "   "}, "nt"),
+            Path.home() / "climate3d" / "datos",
         )
 
-    def test_windows_conserva_la_ruta_historica(self) -> None:
-        # S8: el flujo que ya funcionaba en Windows no cambia.
+    def test_windows_sin_configuracion_usa_la_carpeta_del_usuario(self) -> None:
+        # La ruta histórica del autor no manda para quien corre el repo en otra
+        # máquina: esta PC la tiene de verdad y aun así gana el default.
         self.assertEqual(
-            rutas.raiz_datos({}, "nt"), Path(r"D:\Users\guill\dataset era5")
+            rutas.raiz_datos({}, "nt"), Path.home() / "climate3d" / "datos"
         )
 
     def test_fuera_de_windows_apunta_al_volumen_del_contenedor(self) -> None:
@@ -97,7 +90,8 @@ class RaizDeNisar(unittest.TestCase):
     def test_sin_configuracion_cuelga_de_los_datos(self) -> None:
         # Una sola carpeta: los .h5 van adentro de la raiz de datos.
         self.assertEqual(
-            rutas.raiz_nisar({}, "nt"), Path(rutas.RUTA_LEGADA) / "nisar"
+            rutas.raiz_nisar({}, "nt"),
+            Path.home() / "climate3d" / "datos" / "nisar",
         )
 
     def test_la_variable_de_nisar_manda(self) -> None:
@@ -116,7 +110,7 @@ class RaizDeNisar(unittest.TestCase):
     def test_una_variable_vacia_no_pisa_el_default(self) -> None:
         self.assertEqual(
             rutas.raiz_nisar({"CLIMATE3D_NISAR": "   "}, "nt"),
-            Path(rutas.RUTA_LEGADA) / "nisar",
+            Path.home() / "climate3d" / "datos" / "nisar",
         )
 
 
@@ -132,9 +126,13 @@ class CarpetasExtra(unittest.TestCase):
         self.assertIn(rutas.RAIZ, extra)
         self.assertEqual(sum(1 for p in extra if p == rutas.RAIZ), 1)
 
-    def test_windows_conserva_el_escritorio_historico(self) -> None:
-        self.assertIn(Path(r"D:\Users\guill\Desktop"), rutas.carpetas_extra({}, "nt"))
-        self.assertNotIn(Path(r"D:\Users\guill\Desktop"), rutas.carpetas_extra({}, "posix"))
+    def test_windows_no_agrega_carpetas_del_autor(self) -> None:
+        # Se buscaba el .nc de ERA5 en `D:\Users\guill\Desktop`: en otra máquina eso
+        # es, en el mejor caso, una carpeta ajena y, en el peor, datos de otra persona.
+        extra = rutas.carpetas_extra({}, "nt")
+        self.assertNotIn(Path(r"D:\Users\guill\Desktop"), extra)
+        for ruta in extra:
+            self.assertNotIn("guill", str(ruta))
 
 
 class ConfigPersistida(unittest.TestCase):
@@ -162,11 +160,22 @@ class ConfigPersistida(unittest.TestCase):
                 os.environ[clave] = valor
 
     @staticmethod
-    def _legado() -> Path:
-        return Path(rutas.RUTA_LEGADA) if os.name == "nt" else Path(rutas.RUTA_CONTENEDOR)
+    def _default() -> Path:
+        return (
+            Path.home() / "climate3d" / "datos"
+            if os.name == "nt"
+            else Path(rutas.RUTA_CONTENEDOR)
+        )
 
     def test_sin_archivo_cae_al_default_de_la_plataforma(self) -> None:
-        self.assertEqual(rutas.raiz_datos(), self._legado())
+        self.assertEqual(rutas.raiz_datos(), self._default())
+
+    def test_el_resumen_dice_de_donde_sale_la_raiz(self) -> None:
+        # Sin esto, "¿por qué la app me muestra D:?" no tiene respuesta mirando la UI.
+        self.assertEqual(rutas.resumen()["origen"], "default")
+        self.assertEqual(rutas.resumen()["default"], str(rutas.ruta_por_defecto()))
+        rutas.guardar_config(datos=self.base / "datos")
+        self.assertEqual(rutas.resumen()["origen"], "config")
 
     def test_el_archivo_manda_cuando_no_hay_entorno(self) -> None:
         datos = self.base / "datos"
@@ -205,8 +214,8 @@ class ConfigPersistida(unittest.TestCase):
         # S9: un JSON corrupto cae al default en vez de tumbar la API.
         self.archivo.write_text("{ esto no es json", encoding="utf-8")
         self.assertEqual(rutas.leer_config(), {})
-        self.assertEqual(rutas.raiz_datos(), self._legado())
-        self.assertEqual(rutas.raiz_media(), self._legado() / ".media")
+        self.assertEqual(rutas.raiz_datos(), self._default())
+        self.assertEqual(rutas.raiz_media(), self._default() / ".media")
 
     def test_guardar_conserva_lo_que_no_se_pregunta(self) -> None:
         rutas.guardar_config(datos=self.base / "datos", nisar=self.base / "nisar")

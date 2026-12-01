@@ -11,7 +11,7 @@ baja el dato        imagen fija             render cuadro a cuadro     MP4 / GIF
 (necesita red)      (opcional, offline)     (offline)                  (offline)
 ```
 
-> Todo va a `D:\Users\guill\dataset era5` salvo que configures otra raíz. Los `.nc`
+> Todo va a la carpeta que elegís al arrancar (por defecto `~/climate3d/datos`). Los `.nc`
 > (varios GB) y las salidas (PNG/MP4) **nunca** van dentro del repositorio. Los `.h5` de
 > NISAR van adentro de esa misma carpeta (`nisar\`, o lo que diga `CLIMATE3D_NISAR`).
 >
@@ -139,7 +139,7 @@ cuadros en un solo proceso agota la memoria de una máquina chica.
 ## 5. Armar la animación
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_G19_2026-10-02T0000_432f_720px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_G19_2026-10-02T0000_432f_720px" --fps 12.5
 ```
 
 | Opción | Qué hace |
@@ -162,7 +162,7 @@ numeración tiene un hueco, aborta — `ffmpeg` cortaría el video ahí sin avis
 
 ## 6. Dónde quedan las salidas
 
-En `D:\Users\guill\dataset era5\salidas`:
+En `<DATOS>\salidas`:
 
 | Archivo | Qué es |
 |---|---|
@@ -202,7 +202,7 @@ otra ventana o resolución.
 .venv\Scripts\python.exe cuadros\cuadros_goes.py --sat G19 --banda C13 --ultimos 10 --px 720 --globo --centro -73 -18 --paleta clean_ir
 
 # 4) Armar el MP4
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_G19_2026-10-02T0000_432f_720px"
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_G19_2026-10-02T0000_432f_720px"
 ```
 
 ---
@@ -232,7 +232,7 @@ pero como la animación abarca dos años se muestrea **una vez por semana**.
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_mur_globo_2025-01-01T0000_94f_2048px" --fps 6
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_mur_globo_2025-01-01T0000_94f_2048px" --fps 6
 ```
 
 - Son ~94 cuadros (`--paso 7` de días): una muestra por semana, no la cadencia diaria.
@@ -271,7 +271,7 @@ alternativas son `MODIS_Terra_...` y `MODIS_Aqua_...`. Ventana: `2024-07-11` a
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_truecolor_noaa20_globo_2024-07-11T0000_112f_2711px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_truecolor_noaa20_globo_2024-07-11T0000_112f_2711px" --fps 12.5
 ```
 
 - `--paso` va en **días** (acá `1`): la cadencia de la capa ya es diaria.
@@ -320,7 +320,7 @@ cuadros por día.
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_sandwich_globo_2026-10-04T1000_146f_2048px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_sandwich_globo_2026-10-04T1000_146f_2048px" --fps 12.5
 ```
 
 - **Sólo de día**: `--hora-desde`/`--hora-hasta` recortan el tramo diurno; fuera de él el
@@ -380,7 +380,7 @@ Eso renderiza los **49 cuadros** de `2712x2712 px` en
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_precipitacion_globo_2026-10-20T0600_49f_2712px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_precipitacion_globo_2026-10-20T0600_49f_2712px" --fps 12.5
 ```
 
 - **Ventana de 4 días**: el ECMWF Open Data sólo conserva las corridas recientes; una corrida
@@ -438,7 +438,7 @@ Eso renderiza los **61 cuadros** de `2712x2712 px` en
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_precipitacion_aifs_ens_globo_2026-10-20T1200_61f_2712px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_precipitacion_aifs_ens_globo_2026-10-20T1200_61f_2712px" --fps 12.5
 ```
 
 - **Unidades distintas entre modelos**: el **IFS publica `tp` en metros (`m`)** y el **AIFS en
@@ -505,7 +505,7 @@ Eso renderiza los **61 cuadros** de `2712x2712 px` en
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_anomalia_2t_ifs_globo_2026-10-20T1200_61f_2712px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_anomalia_2t_ifs_globo_2026-10-20T1200_61f_2712px" --fps 12.5
 ```
 
 - **La paleta es divergente y discreta**: de `-28` a `+28 °C` en 35 intervalos, con las
@@ -576,7 +576,7 @@ Eso renderiza los **25 cuadros** de `2712x2712 px` en
 **Animar.**
 
 ```powershell
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_viento_250_globo_2026-10-20T1800_25f_2712px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_viento_250_globo_2026-10-20T1800_25f_2712px" --fps 12.5
 ```
 
 - **Escala de 10 kt**: la velocidad se pinta con niveles discretos de `20` a `250 kt`

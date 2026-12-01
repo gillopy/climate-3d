@@ -217,7 +217,9 @@ try {
 }
 if (-not $config) {
     $config = [pscustomobject]@{
-        datos = (Join-Path $env:USERPROFILE 'climate3d-data')
+        datos = (Join-Path $env:USERPROFILE 'climate3d\datos')
+        default = (Join-Path $env:USERPROFILE 'climate3d\datos')
+        origen = 'default'
         media = ''
         nisar = ''
         config = ''
@@ -230,13 +232,37 @@ if (-not $config) {
 Paso '[1/4] Carpeta de descargas y salidas'
 Write-Host '  Ahi van los datos crudos, los productos, las salidas y la cache.'
 Write-Host '  Elegi un disco con espacio: una animacion de GOES son varios GB.'
-Write-Host ("  hoy: descargas={0}" -f $config.datos)
+Write-Host ("  hoy: descargas={0}  (origen: {1})" -f $config.datos, $config.origen)
 if ($config.media) { Write-Host ("       cache={0}" -f $config.media) }
 if ($config.nisar) { Write-Host ("       nisar={0}  (.h5, quedan donde estan)" -f $config.nisar) }
 
 $sugerida = $Raiz
-if ([string]::IsNullOrWhiteSpace($sugerida)) { $sugerida = $config.datos }
-if ([string]::IsNullOrWhiteSpace($sugerida)) { $sugerida = 'D:\climate3d-data' }
+if ([string]::IsNullOrWhiteSpace($sugerida)) {
+    $esLegado = $false
+    if ($config.datos -and $config.legado) {
+        $esLegado = ($config.datos.TrimEnd('\') -eq $config.legado.TrimEnd('\'))
+    }
+    if ($esLegado) {
+        # El asistente viejo proponia la ruta historica del autor y la guardaba con
+        # Enter: en otra PC eso deja la app apuntando a una carpeta ajena aunque
+        # exista. Se avisa y se propone una del usuario (si la queres, la escribis).
+        Write-Host ("  !  la carpeta guardada es la ruta historica del autor: {0}" -f $config.datos) -ForegroundColor Yellow
+        Write-Host '     se propone una del usuario; Enter la crea.'
+        $sugerida = $config.default
+    } elseif ($config.datos -and (Test-Path -LiteralPath $config.datos)) {
+        $sugerida = $config.datos
+    } else {
+        if ($config.datos) {
+            # Otra PC, un disco desmontado o una carpeta movida: proponer la ruta
+            # guardada otra vez dejaba la app apuntando a una carpeta que no existe y
+            # los renders morian con "No existe D:\...". Mejor proponer una nueva.
+            Write-Host ("  !  la carpeta configurada no existe: {0}" -f $config.datos) -ForegroundColor Yellow
+            Write-Host '     se propone una nueva; Enter la crea.'
+        }
+        $sugerida = $config.default
+    }
+}
+if ([string]::IsNullOrWhiteSpace($sugerida)) { $sugerida = Join-Path $env:USERPROFILE 'climate3d\datos' }
 
 if (-not $SinPreguntar) {
     $entrada = Preguntar "  Donde descargamos? [Enter = $sugerida]"

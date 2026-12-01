@@ -189,6 +189,24 @@ class ElPrimerArranque(unittest.TestCase):
         # por bueno y el job fallaria despues. El chequeo real es contra el lock.
         self.assertIn("uv sync --frozen --check", self.texto)
 
+    def test_no_propone_una_carpeta_configurada_que_ya_no_existe(self) -> None:
+        # Otra PC, un disco desmontado o una carpeta movida: proponer la ruta
+        # guardada otra vez dejaba la app apuntando a una carpeta muerta y los
+        # renders morian con "No existe D:\...". Se propone el default portable.
+        self.assertIn("la carpeta configurada no existe", self.texto)
+        self.assertIn("$config.default", self.texto)
+
+    def test_dice_de_donde_sale_la_carpeta(self) -> None:
+        # "¿por qué me muestra el disco D?" tiene que responderse desde el
+        # asistente: default, config o variable de entorno.
+        self.assertIn("origen:", self.texto)
+
+    def test_una_config_que_quedo_con_la_ruta_del_autor_se_revisa(self) -> None:
+        # El asistente viejo proponía la ruta histórica y la guardaba con Enter: si
+        # quedó en config.json, no se reusa en silencio aunque la carpeta exista.
+        self.assertIn("$config.legado", self.texto)
+        self.assertIn("ruta historica del autor", self.texto)
+
     def test_puede_instalar_uv_si_la_maquina_no_lo_tiene(self) -> None:
         # Es la única pieza que hay que traer: uv baja también el Python 3.12+.
         self.assertIn("astral-sh.uv", self.texto)

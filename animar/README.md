@@ -13,7 +13,7 @@ El último paso: agarra una carpeta con cuadros (`cuadro_NNN.png` o
 
 ```powershell
 # MP4 a 8 fps
-.venv\Scripts\python.exe animar\armar.py --frames "D:\Users\guill\dataset era5\salidas\frames_geocolor_globo_2026-10-04T0000_432f_2048px" --fps 8
+.venv\Scripts\python.exe animar\armar.py --frames "<DATOS>\salidas\frames_geocolor_globo_2026-10-04T0000_432f_2048px" --fps 8
 
 # GIF, y a una ruta explícita
 .venv\Scripts\python.exe animar\armar.py --frames <carpeta> --formato gif --salida C:\ruta\salida.gif

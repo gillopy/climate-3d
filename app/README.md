@@ -93,7 +93,7 @@ El comando largo, si preferís no usar el asistente (usa lo ya configurado):
 `http://127.0.0.1:8000/api/health` tiene que devolver algo así:
 
 ```json
-{"ok": true, "productos": 21, "data_root": "D:\\Users\\guill\\dataset era5",
+{"ok": true, "productos": 21, "data_root": "C:\\Users\\tu-usuario\\climate3d\\datos",
  "data_root_exists": true, "repo_ready": true, "repo_python": "...\\.venv\\Scripts\\python.exe"}
 ```
 
@@ -157,7 +157,7 @@ Para ver o cambiar las raíces sin levantar el server:
 
 | Variable | Qué mueve | Default |
 | --- | --- | --- |
-| `CLIMATE3D_DATOS` | datos crudos y `salidas\` | el del archivo, o `D:\Users\guill\dataset era5` |
+| `CLIMATE3D_DATOS` | datos crudos y `salidas\` | el del archivo, o `~/climate3d/datos` |
 | `CLIMATE3D_MEDIA` | artefactos, historial y cachés | `<datos>\.media` |
 | `CLIMATE3D_NISAR` | los `.h5` de NISAR (~1.9 GB cada uno) | `<datos>\nisar` |
 | `CLIMATE3D_CONFIG` | el archivo de configuración | `%LOCALAPPDATA%\climate3d\config.json` |
@@ -967,7 +967,7 @@ hijo renderizando y el pipe abierto. Verificado: cancelar en 79 % deja el job en
 ## Qué necesita cada cosa
 
 - **Render**: el `.venv` del repo y los datos en `CLIMATE3D_DATOS`
-  (por defecto `D:\Users\guill\dataset era5`).
+  (por defecto `<DATOS>`).
 - **Descargar** (opcional, apagado por defecto): internet y credenciales según la
   fuente — NOAA S3 para GOES/MUR, NASA Earthdata para LACE/PACE, CDS para ERA5.
   Si la descarga falla, el job muestra el error real del script.

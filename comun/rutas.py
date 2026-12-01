@@ -16,9 +16,12 @@ configuración → default de la plataforma**.
   ``~/.config/climate3d/config.json`` fuera) lo escribe el asistente de arranque con lo
   que el usuario elige. ``CLIMATE3D_CONFIG`` lo puede mover. Sin archivo, todo sigue
   funcionando como siempre.
-- En Windows el default es el histórico: ``D:\\Users\\guill\\dataset era5``, con
-  ``<DATOS>\\.media`` para los artefactos y ``<DATOS>\\nisar`` para los ``.h5``: una sola
-  carpeta para todo. En el contenedor, ``/data`` y ``/data/.media``.
+- En Windows el default es ``~/climate3d/datos`` (una carpeta del usuario, no una
+  ruta del autor), con ``<DATOS>\\.media`` para los artefactos y ``<DATOS>\\nisar``
+  para los ``.h5``: una sola carpeta para todo. En el contenedor, ``/data`` y
+  ``/data/.media``. Una instalación vieja que ya descargaba en otra carpeta la
+  conserva porque el asistente la guardó en el archivo de configuración; si no,
+  se elige una vez al arrancar.
 
 ``CLIMATE3D_EXTRA_DIRS`` agrega ubicaciones alternativas separadas por ``os.pathsep``.
 
@@ -38,9 +41,10 @@ from pathlib import Path
 # Raíz del repositorio: este archivo vive en comun/, un nivel por debajo.
 RAIZ = Path(__file__).resolve().parents[1]
 
-#: Valor histórico: lo que el repo usaba antes de que esto fuera configurable.
-#: Se sigue leyendo como fallback (hay instalaciones que descargan ahí), pero ya no es
-#: el default: una ruta personal no sirve para que otra persona pueda correr el proyecto.
+# La ruta histórica del autor (`D:\Users\guill\dataset era5`) NO es fallback: en una
+# PC donde esa carpeta existe (un D: clonado, una copia de los datos) la app se iba
+# sola ahí y los renders morían con "No existe ...". El asistente la detecta si quedó
+# guardada en la configuración y pide elegir otra; quien la quiera, la escribe.
 RUTA_LEGADA = r"D:\Users\guill\dataset era5"
 
 
@@ -58,15 +62,8 @@ def ruta_por_defecto(plataforma: str | None = None) -> Path:
     return Path(RUTA_CONTENEDOR)
 
 
-def _ruta_legada_existe() -> bool:
-    """Si esta instalación ya venía guardando los datos en la ruta histórica."""
-    return Path(RUTA_LEGADA).is_dir()
-
 #: Punto de montaje del volumen en el contenedor (y default fuera de Windows).
 RUTA_CONTENEDOR = "/data"
-
-#: Ubicaciones históricas donde se buscaba el NetCDF de ERA5.
-_EXTRA_LEGADAS = (Path(r"D:\Users\guill\Desktop"), RAIZ)
 
 #: Claves válidas del archivo de configuración.
 CLAVES_CONFIG = ("datos", "media", "nisar", "catastro")
@@ -189,19 +186,18 @@ def raiz_datos(
     plataforma: str | None = None,
     config: Mapping[str, str] | None = None,
 ) -> Path:
-    """Raíz de datos: ``CLIMATE3D_DATOS`` manda; después la configuración guardada."""
+    """Raíz de datos: ``CLIMATE3D_DATOS`` manda; después la configuración guardada.
+
+    Sin ninguna de las dos se usa ``ruta_por_defecto``. No hay fallback a rutas
+    históricas: una carpeta del autor que exista en la máquina no puede ganarle a
+    la configuración del usuario ni al default.
+    """
     valor = (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip()
     if valor:
         return Path(valor).expanduser()
     guardado = _config(entorno, config).get("datos")
     if guardado:
         return Path(guardado).expanduser()
-    if _plataforma(plataforma) == "nt":
-        # Una instalación vieja puede tener los datos en la ruta histórica: si existe se
-        # sigue usando, para no "mudarle" la carpeta a quien ya la tenía así.
-        if _ruta_legada_existe():
-            return Path(RUTA_LEGADA)
-        return ruta_por_defecto(plataforma)
     return ruta_por_defecto(plataforma)
 
 
@@ -271,13 +267,12 @@ def carpetas_extra(
 ) -> tuple[Path, ...]:
     """Ubicaciones alternativas para `find_data_file`.
 
-    Primero las de ``CLIMATE3D_EXTRA_DIRS`` (separadas por ``os.pathsep``), después las
-    históricas de la plataforma y siempre la raíz del repo. Sin repetir: la primera gana.
+    Primero las de ``CLIMATE3D_EXTRA_DIRS`` (separadas por ``os.pathsep``) y siempre
+    la raíz del repo. Sin repetir: la primera gana. No hay carpetas "históricas":
+    buscar en el escritorio de otra persona sólo puede traer datos ajenos.
     """
     crudas = (_entorno(entorno).get("CLIMATE3D_EXTRA_DIRS") or "").split(os.pathsep)
     elegidas = [Path(p).expanduser() for p in crudas if p.strip()]
-    if _plataforma(plataforma) == "nt":
-        elegidas.extend(_EXTRA_LEGADAS)
     elegidas.append(RAIZ)
     return tuple(dict.fromkeys(elegidas))
 
@@ -322,10 +317,26 @@ def find_data_file(data_dir: Path, explicit: str | None) -> Path | None:
     return max(found, key=lambda p: p.stat().st_size) if found else None
 
 
+def origen_datos(entorno: Mapping[str, str] | None = None) -> str:
+    """De dónde sale la raíz de datos: ``entorno``, ``config`` o ``default``.
+
+    Lo imprime el asistente: si la app muestra una carpeta inesperada, esto dice
+    quién la eligió sin tener que adivinar.
+    """
+    if (_entorno(entorno).get("CLIMATE3D_DATOS") or "").strip():
+        return "entorno"
+    if _config(entorno, None).get("datos"):
+        return "config"
+    return "default"
+
+
 def resumen(entorno: Mapping[str, str] | None = None) -> dict[str, str]:
     """Raíces efectivas, para que el asistente de arranque las muestre."""
     return {
         "config": str(ruta_config(entorno)),
+        "default": str(ruta_por_defecto()),
+        "origen": origen_datos(entorno),
+        "legado": RUTA_LEGADA,
         "datos": str(raiz_datos(entorno)),
         "salidas": str(raiz_datos(entorno) / "salidas"),
         "media": str(raiz_media(entorno)),
