@@ -93,7 +93,7 @@ El comando largo, si preferís no usar el asistente (usa lo ya configurado):
 `http://127.0.0.1:8000/api/health` tiene que devolver algo así:
 
 ```json
-{"ok": true, "productos": 21, "data_root": "C:\\Users\\tu-usuario\\climate3d\\datos",
+{"ok": true, "productos": 21, "data_root": "C:\\ruta\\al\\repo\\.datos-climate3d",
  "data_root_exists": true, "repo_ready": true, "repo_python": "...\\.venv\\Scripts\\python.exe"}
 ```
 
@@ -142,7 +142,7 @@ Otro puerto (la UI va con el mismo, no hay nada más que tocar):
 Otra raíz de trabajo:
 
 ```powershell
-.\despliegue\ARRANCAR.ps1 -Raiz "D:\climate3d"
+.\despliegue\ARRANCAR.ps1 -Raiz "C:\climate3d"
 ```
 
 La raíz elegida queda guardada en `%LOCALAPPDATA%\climate3d\config.json` (no en el repo:
@@ -157,7 +157,7 @@ Para ver o cambiar las raíces sin levantar el server:
 
 | Variable | Qué mueve | Default |
 | --- | --- | --- |
-| `CLIMATE3D_DATOS` | datos crudos y `salidas\` | el del archivo, o `~/climate3d/datos` |
+| `CLIMATE3D_DATOS` | datos crudos y `salidas\` | el del archivo, o `<repo>\.datos-climate3d` |
 | `CLIMATE3D_MEDIA` | artefactos, historial y cachés | `<datos>\.media` |
 | `CLIMATE3D_NISAR` | los `.h5` de NISAR (~1.9 GB cada uno) | `<datos>\nisar` |
 | `CLIMATE3D_CONFIG` | el archivo de configuración | `%LOCALAPPDATA%\climate3d\config.json` |
@@ -765,6 +765,12 @@ La instalación es todo o nada: si la huella o el esquema del índice no
 coinciden, no pisa el que ya estaba. Con un `.shp` configurado el shapefile
 manda y el índice se rehace cuando cambia. `GET /api/catastro` informa `modo`
 (`shapefile`, `indice`, o vacío cuando no hay nada).
+
+El lanzador nativo y el contenedor lo buscan solos: `despliegue\ARRANCAR.ps1`
+mira `catastro.gz` en la raíz del repo, en `despliegue\` o en la carpeta de
+datos; `entrypoint.sh` lo mira en `/data`. Si no está, la app arranca igual y
+la capa queda apagada. Los dos aceptan también `CLIMATE3D_CATASTRO_URL` con una
+URL, y entonces lo bajan la primera vez.
 
 **Calidad del dato**: el export declara EPSG:32721 (UTM 21S) y `.cpg` UTF-8. Un
 puñado de registros viene guardado en grados lon/lat dentro del mismo shapefile:

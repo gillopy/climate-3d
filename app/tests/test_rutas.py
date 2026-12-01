@@ -30,15 +30,25 @@ from app.api.recipes import _python_repo  # noqa: E402
 class RaizPortable(unittest.TestCase):
     """Sin configuración, la raíz no puede ser una ruta personal del autor."""
 
-    def test_el_default_vive_en_la_carpeta_del_usuario(self):
+    def test_el_default_vive_dentro_del_repo(self):
         # Esta PC tiene `D:\\Users\\guill\\dataset era5` de verdad: antes el fallback
         # "histórico" la elegía sola y cualquiera con un D: clonado terminaba
-        # escribiendo ahí. Una ruta del autor no puede ser default de nadie.
+        # escribiendo ahí. Tampoco el home del usuario: en otra PC el perfil se llama
+        # distinto ("Usuario Invitado") y `~/climate3d/datos` no existe. El default va
+        # adentro del repo, que viaja con sus datos.
         raiz = rutas.raiz_datos({}, "nt")
 
-        self.assertEqual(raiz, Path.home() / "climate3d" / "datos")
+        self.assertEqual(raiz, rutas.RAIZ / ".datos-climate3d")
+        self.assertIn(rutas.RAIZ, raiz.parents)
         self.assertNotIn("guill", str(raiz))
         self.assertNotIn("dataset era5", str(raiz))
+
+    def test_el_default_no_depende_del_home(self):
+        # "¿Y si otra PC no tiene `Usuario Invitado`?": no importa, no se usa el home.
+        # Se lo cambia por otro y el default tiene que quedar igual.
+        with mock.patch.object(Path, "home", return_value=Path("/otro/usuario")):
+            raiz = rutas.ruta_por_defecto("nt")
+        self.assertEqual(raiz, rutas.RAIZ / ".datos-climate3d")
 
     def test_el_default_respeta_la_plataforma_preguntada(self):
         # Resolver por `os.name` devolvía la ruta del host aunque se preguntara por
@@ -60,14 +70,14 @@ class RaizDeDatos(unittest.TestCase):
     def test_una_variable_vacia_no_pisa_el_default(self) -> None:
         self.assertEqual(
             rutas.raiz_datos({"CLIMATE3D_DATOS": "   "}, "nt"),
-            Path.home() / "climate3d" / "datos",
+            rutas.RAIZ / ".datos-climate3d",
         )
 
-    def test_windows_sin_configuracion_usa_la_carpeta_del_usuario(self) -> None:
-        # La ruta histórica del autor no manda para quien corre el repo en otra
-        # máquina: esta PC la tiene de verdad y aun así gana el default.
+    def test_windows_sin_configuracion_usa_la_carpeta_del_repo(self) -> None:
+        # Ni la ruta histórica del autor ni el home del usuario mandan: el default es
+        # una carpeta del repo, igual en cualquier PC y con cualquier nombre de perfil.
         self.assertEqual(
-            rutas.raiz_datos({}, "nt"), Path.home() / "climate3d" / "datos"
+            rutas.raiz_datos({}, "nt"), rutas.RAIZ / ".datos-climate3d"
         )
 
     def test_fuera_de_windows_apunta_al_volumen_del_contenedor(self) -> None:
@@ -91,7 +101,7 @@ class RaizDeNisar(unittest.TestCase):
         # Una sola carpeta: los .h5 van adentro de la raiz de datos.
         self.assertEqual(
             rutas.raiz_nisar({}, "nt"),
-            Path.home() / "climate3d" / "datos" / "nisar",
+            rutas.RAIZ / ".datos-climate3d" / "nisar",
         )
 
     def test_la_variable_de_nisar_manda(self) -> None:
@@ -110,7 +120,7 @@ class RaizDeNisar(unittest.TestCase):
     def test_una_variable_vacia_no_pisa_el_default(self) -> None:
         self.assertEqual(
             rutas.raiz_nisar({"CLIMATE3D_NISAR": "   "}, "nt"),
-            Path.home() / "climate3d" / "datos" / "nisar",
+            rutas.RAIZ / ".datos-climate3d" / "nisar",
         )
 
 
@@ -162,7 +172,7 @@ class ConfigPersistida(unittest.TestCase):
     @staticmethod
     def _default() -> Path:
         return (
-            Path.home() / "climate3d" / "datos"
+            rutas.RAIZ / ".datos-climate3d"
             if os.name == "nt"
             else Path(rutas.RUTA_CONTENEDOR)
         )

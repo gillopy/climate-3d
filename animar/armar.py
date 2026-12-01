@@ -9,7 +9,7 @@ PATH); el GIF cuantiza una paleta común a todos los cuadros para que no parpade
 
 Uso (desde la raíz del proyecto):
 
-    .venv\\Scripts\\python.exe animar\\armar.py --frames "D:\\...\\salidas\\frames_geocolor_globo_2026-10-04T0000_432f_2048px" --fps 8
+    .venv\\Scripts\\python.exe animar\\armar.py --frames "C:\\...\\salidas\\frames_geocolor_globo_2026-10-04T0000_432f_2048px" --fps 8
     .venv\\Scripts\\python.exe animar\\armar.py --frames <carpeta> --formato gif
     .venv\\Scripts\\python.exe animar\\armar.py --frames <carpeta> --salida C:\\ruta\\salida.mp4
 """

@@ -22,7 +22,7 @@
     .\ARRANCAR.ps1
 
 .EXAMPLE
-    .\ARRANCAR.ps1 -Raiz D:\climate3d -Port 8001
+    .\ARRANCAR.ps1 -Raiz C:\climate3d -Port 8001
 
 .EXAMPLE
     .\ARRANCAR.ps1 -SinPreguntar      # usa lo ya configurado, sin consola
@@ -208,6 +208,11 @@ if (-not (Test-Path -LiteralPath $dist)) {
 
 # --- configuracion actual ---------------------------------------------------
 
+# Carpeta por defecto: adentro del repo (ignorada por git). No depende del home ni
+# del nombre del usuario: en la otra PC el perfil se llama distinto y una ruta
+# `%USERPROFILE%\...` no existe.
+$datosRepo = Join-Path $raizRepo '.datos-climate3d'
+
 $config = $null
 try {
     $json = & $python (Join-Path $raizRepo 'comun\rutas.py') --show 2>$null | Out-String
@@ -217,9 +222,11 @@ try {
 }
 if (-not $config) {
     $config = [pscustomobject]@{
-        datos = (Join-Path $env:USERPROFILE 'climate3d\datos')
-        default = (Join-Path $env:USERPROFILE 'climate3d\datos')
+        datos = $datosRepo
+        default = $datosRepo
         origen = 'default'
+        legado = ''
+        guardado = ''
         media = ''
         nisar = ''
         config = ''
@@ -231,44 +238,34 @@ if (-not $config) {
 
 Paso '[1/4] Carpeta de descargas y salidas'
 Write-Host '  Ahi van los datos crudos, los productos, las salidas y la cache.'
-Write-Host '  Elegi un disco con espacio: una animacion de GOES son varios GB.'
+Write-Host '  Por defecto, adentro del repo (.datos-climate3d). -Raiz o CLIMATE3D_DATOS para moverla.'
 Write-Host ("  hoy: descargas={0}  (origen: {1})" -f $config.datos, $config.origen)
 if ($config.media) { Write-Host ("       cache={0}" -f $config.media) }
 if ($config.nisar) { Write-Host ("       nisar={0}  (.h5, quedan donde estan)" -f $config.nisar) }
+if ($config.guardado -and ($config.guardado.TrimEnd('\') -ne $config.datos.TrimEnd('\'))) {
+    # La ruta guardada no se pudo usar (otra PC, disco desmontado, config copiada):
+    # se dice cual era para que "por que me muestra D:" tenga respuesta.
+    Write-Host ("  !  la carpeta guardada no se puede usar en esta PC: {0}" -f $config.guardado) -ForegroundColor Yellow
+    Write-Host ("     se usa {0}." -f $config.datos)
+}
 
-$sugerida = $Raiz
-if ([string]::IsNullOrWhiteSpace($sugerida)) {
-    $esLegado = $false
-    if ($config.datos -and $config.legado) {
-        $esLegado = ($config.datos.TrimEnd('\') -eq $config.legado.TrimEnd('\'))
-    }
-    if ($esLegado) {
-        # El asistente viejo proponia la ruta historica del autor y la guardaba con
-        # Enter: en otra PC eso deja la app apuntando a una carpeta ajena aunque
-        # exista. Se avisa y se propone una del usuario (si la queres, la escribis).
-        Write-Host ("  !  la carpeta guardada es la ruta historica del autor: {0}" -f $config.datos) -ForegroundColor Yellow
-        Write-Host '     se propone una del usuario; Enter la crea.'
-        $sugerida = $config.default
-    } elseif ($config.datos -and (Test-Path -LiteralPath $config.datos)) {
-        $sugerida = $config.datos
+# No se pregunta ni se propone otra ruta: si hay una carpeta guardada y sirve, se
+# usa; si no (otra PC, disco desmontado, ruta del autor), la del repo. Se puede
+# forzar otro lugar con -Raiz o CLIMATE3D_DATOS.
+$esLegado = $false
+if ($config.guardado -and $config.legado) {
+    $esLegado = ($config.guardado.TrimEnd('\') -eq $config.legado.TrimEnd('\'))
+}
+if ([string]::IsNullOrWhiteSpace($Raiz)) {
+    if (-not $esLegado -and $config.datos -and (Test-Path -LiteralPath $config.datos)) {
+        $Raiz = $config.datos
     } else {
-        if ($config.datos) {
-            # Otra PC, un disco desmontado o una carpeta movida: proponer la ruta
-            # guardada otra vez dejaba la app apuntando a una carpeta que no existe y
-            # los renders morian con "No existe D:\...". Mejor proponer una nueva.
-            Write-Host ("  !  la carpeta configurada no existe: {0}" -f $config.datos) -ForegroundColor Yellow
-            Write-Host '     se propone una nueva; Enter la crea.'
-        }
-        $sugerida = $config.default
+        $Raiz = $datosRepo
     }
 }
-if ([string]::IsNullOrWhiteSpace($sugerida)) { $sugerida = Join-Path $env:USERPROFILE 'climate3d\datos' }
-
-if (-not $SinPreguntar) {
-    $entrada = Preguntar "  Donde descargamos? [Enter = $sugerida]"
-    if ([string]::IsNullOrWhiteSpace($entrada)) { $Raiz = $sugerida } else { $Raiz = $entrada }
-} else {
-    $Raiz = $sugerida
+if ($esLegado) {
+    Write-Host ("  !  la carpeta guardada es la ruta historica del autor: {0}" -f $config.guardado) -ForegroundColor Yellow
+    Write-Host ("     no se usa; los datos van a {0}" -f $Raiz)
 }
 
 $Raiz = $Raiz.Trim().Trim('"').Trim("'")
@@ -277,23 +274,32 @@ if ($Raiz.StartsWith('\\')) {
     Fallar 'no puedo usar una ruta de red. Elegi un disco local.'
 }
 
+$esDatosRepo = (($Raiz -replace '[\\/]+$', '').ToLowerInvariant() -eq ($datosRepo -replace '[\\/]+$', '').ToLowerInvariant())
+
 foreach ($od in @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)) {
     if ([string]::IsNullOrWhiteSpace($od)) { continue }
     $odPosix = ($od -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
     $destino = ($Raiz -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
     if ($destino -eq $odPosix -or $destino.StartsWith($odPosix + '/')) {
-        Fallar 'esa carpeta esta dentro de OneDrive: la sincronizacion de varios GB la traba. Elegi otra.'
+        if ($esDatosRepo) {
+            Write-Host '  !  la carpeta de datos queda dentro de OneDrive: la sincronizacion de varios GB puede trabar. Moveala con -Raiz o CLIMATE3D_DATOS.' -ForegroundColor Yellow
+        } else {
+            Fallar 'esa carpeta esta dentro de OneDrive: la sincronizacion de varios GB la traba. Elegi otra.'
+        }
     }
 }
-if ($Raiz -match '(?i)(^|[\\/])onedrive([\\/]|$)') {
+if (($Raiz -match '(?i)(^|[\\/])onedrive([\\/]|$)') -and -not $esDatosRepo) {
     Fallar 'esa carpeta esta dentro de OneDrive. Elegi un disco local.'
 }
 
-# Dentro del repo tampoco: es OneDrive y ademas la cache se mezcla con el codigo.
-$repoPosix = ($raizRepo -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
-$destinoPosix = ($Raiz -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
-if ($destinoPosix -eq $repoPosix -or $destinoPosix.StartsWith($repoPosix + '/')) {
-    Fallar 'esa carpeta esta dentro del repo. Elegi una carpeta fuera (por ejemplo D:\climate3d-data).'
+if (-not $esDatosRepo) {
+    # La carpeta por defecto va adentro del repo; una eleccion explicita no: la
+    # cache se mezclaria con el codigo.
+    $repoPosix = ($raizRepo -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+    $destinoPosix = ($Raiz -replace '\\', '/').TrimEnd('/').ToLowerInvariant()
+    if ($destinoPosix -eq $repoPosix -or $destinoPosix.StartsWith($repoPosix + '/')) {
+        Fallar 'esa carpeta esta dentro del repo. Elegi una carpeta fuera (por ejemplo C:\climate3d-data).'
+    }
 }
 
 if (-not (Test-Path -LiteralPath $Raiz)) {
@@ -363,6 +369,48 @@ $json = & $python (Join-Path $raizRepo 'comun\rutas.py') --datos $Raiz --media $
 if ($LASTEXITCODE -ne 0) { Fallar 'no pude guardar la configuracion (comun\rutas.py).' }
 $efectivo = $json | ConvertFrom-Json
 Ok ("configuracion guardada en {0}" -f $efectivo.config)
+
+
+# --- catastro: el indice publicado ------------------------------------------
+# El shapefile del SNC (1,8 GB) no viaja en el repo; el indice SQLite ya armado
+# si puede. Si hay un catastro.gz a mano se instala solo la primera vez y el
+# panel de catastro queda andando sin un paso extra. Es opcional: sin el archivo
+# la app arranca igual y la capa queda apagada.
+
+$indiceCatastro = Join-Path $media 'catastro\catastro.sqlite3'
+if (-not $SinInstalar -and -not (Test-Path -LiteralPath $indiceCatastro)) {
+    $publicado = $null
+    $candidatos = @(
+        (Join-Path $raizRepo 'catastro.gz'),
+        (Join-Path $raizRepo 'despliegue\catastro.gz'),
+        (Join-Path $Raiz 'catastro.gz'),
+        (Join-Path $env:USERPROFILE 'climate3d-publicado\catastro.gz')
+    )
+    foreach ($candidato in $candidatos) {
+        if (Test-Path -LiteralPath $candidato) { $publicado = $candidato; break }
+    }
+    if (-not $publicado -and -not [string]::IsNullOrWhiteSpace($env:CLIMATE3D_CATASTRO_URL)) {
+        $publicado = $env:CLIMATE3D_CATASTRO_URL.Trim()
+    }
+    if ($publicado) {
+        Paso 'Catastro: instalando el indice publicado'
+        Write-Host ("  desde {0}" -f $publicado)
+        $mediaAnterior = $env:CLIMATE3D_MEDIA
+        $env:CLIMATE3D_MEDIA = $media
+        try {
+            & $python (Join-Path $raizRepo 'app\tools\catastro.py') --instalar $publicado | Out-Host
+        } finally {
+            $env:CLIMATE3D_MEDIA = $mediaAnterior
+        }
+        if (Test-Path -LiteralPath $indiceCatastro) {
+            Ok 'catastro listo'
+        } else {
+            Write-Host '  !  no se pudo instalar el catastro; la app arranca igual.' -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host '  catastro: sin indice (opcional). Deja catastro.gz junto al repo y se instala solo.' -ForegroundColor DarkGray
+    }
+}
 
 
 # --- [2/4] claves ------------------------------------------------------------

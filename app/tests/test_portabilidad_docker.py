@@ -189,12 +189,23 @@ class ElPrimerArranque(unittest.TestCase):
         # por bueno y el job fallaria despues. El chequeo real es contra el lock.
         self.assertIn("uv sync --frozen --check", self.texto)
 
-    def test_no_propone_una_carpeta_configurada_que_ya_no_existe(self) -> None:
-        # Otra PC, un disco desmontado o una carpeta movida: proponer la ruta
-        # guardada otra vez dejaba la app apuntando a una carpeta muerta y los
-        # renders morian con "No existe D:\...". Se propone el default portable.
-        self.assertIn("la carpeta configurada no existe", self.texto)
-        self.assertIn("$config.default", self.texto)
+    def test_no_pregunta_y_usa_la_carpeta_del_repo(self) -> None:
+        # "¿Y si otra PC no tiene `Usuario Invitado`?": no se pregunta ni se propone
+        # un home; si no hay configuración usable, los datos van adentro del repo.
+        self.assertNotIn("Donde descargamos", self.texto)
+        self.assertNotIn("$env:USERPROFILE 'climate3d\\datos'", self.texto)
+        self.assertIn("$datosRepo", self.texto)
+        self.assertIn("'.datos-climate3d'", self.texto)
+
+    def test_no_falla_si_el_repo_esta_en_onedrive(self) -> None:
+        # Con los datos adentro del repo, el repo puede caer en OneDrive: se avisa,
+        # no se aborta (antes el chequeo "dentro de OneDrive" era fatal).
+        self.assertIn("$esDatosRepo", self.texto)
+        self.assertIn("la sincronizacion de varios GB puede trabar", self.texto)
+
+    def test_una_carpeta_configurada_que_sirve_se_respeta(self) -> None:
+        # En esta PC la config apunta a E: y existe: no se cambia por el default.
+        self.assertIn("Test-Path -LiteralPath $config.datos", self.texto)
 
     def test_dice_de_donde_sale_la_carpeta(self) -> None:
         # "¿por qué me muestra el disco D?" tiene que responderse desde el
@@ -206,6 +217,13 @@ class ElPrimerArranque(unittest.TestCase):
         # quedó en config.json, no se reusa en silencio aunque la carpeta exista.
         self.assertIn("$config.legado", self.texto)
         self.assertIn("ruta historica del autor", self.texto)
+
+    def test_avisa_cual_era_la_carpeta_guardada_que_no_se_puede_usar(self) -> None:
+        # Otra PC con `D:\Dataset era` guardado (un disco que no existe): se usa el
+        # default y hay que decir cuál era la ruta guardada, para que "¿por qué me
+        # muestra D:" tenga respuesta.
+        self.assertIn("$config.guardado", self.texto)
+        self.assertIn("la carpeta guardada no se puede usar", self.texto)
 
     def test_puede_instalar_uv_si_la_maquina_no_lo_tiene(self) -> None:
         # Es la única pieza que hay que traer: uv baja también el Python 3.12+.
@@ -225,6 +243,69 @@ class ElPrimerArranque(unittest.TestCase):
         # LEEME.md y app/README.md citan este mensaje: con -SinInstalar se
         # conserva el arranque que falla en vez de instalar.
         self.assertIn("falta .venv", self.texto)
+
+
+class ElCatastroEnElPrimerArranque(unittest.TestCase):
+    """El índice del catastro no viaja en git: lo instala el lanzador.
+
+    Son 125 MB comprimidos: no se pueden versionar. Sin esto, "doble clic en
+    ARRANCAR.bat y listo" dejaba el panel de catastro apagado hasta correr
+    `app/tools/catastro.py --instalar` a mano.
+    """
+
+    def setUp(self) -> None:
+        self.texto = (DESPLIEGUE / "ARRANCAR.ps1").read_text(encoding="utf-8")
+        self.bloque = self.texto[
+            self.texto.index("# --- catastro") : self.texto.index("# --- [2/4]")
+        ]
+
+    def test_busca_el_indice_publicado_junto_al_repo(self) -> None:
+        self.assertIn("catastro.gz", self.bloque)
+
+    def test_instala_solo_cuando_falta_el_indice(self) -> None:
+        self.assertIn("catastro.sqlite3", self.bloque)
+        self.assertLess(
+            self.bloque.index("catastro.sqlite3"), self.bloque.index("--instalar")
+        )
+
+    def test_un_catastro_que_falta_no_corta_el_arranque(self) -> None:
+        # Es opcional: sin el archivo la app arranca igual y la capa queda apagada.
+        self.assertNotIn("Fallar", self.bloque)
+
+    def test_se_puede_apagar_con_sin_instalar(self) -> None:
+        self.assertIn("$SinInstalar", self.bloque)
+
+
+class ElCatastroEnElContenedor(unittest.TestCase):
+    """La imagen no lleva el índice: se instala una vez en el volumen."""
+
+    def setUp(self) -> None:
+        self.entrypoint = (DESPLIEGUE / "entrypoint.sh").read_text(encoding="utf-8")
+        self.dockerfile = (DESPLIEGUE / "Dockerfile").read_text(encoding="utf-8")
+
+    def test_el_indice_no_se_hornea_en_la_imagen(self) -> None:
+        # Hornearlo dejaría una imagen de +125 MB por algo que no cambia el código.
+        self.assertNotIn("catastro.sqlite3", self.dockerfile)
+        self.assertNotIn("catastro.gz", self.dockerfile)
+
+    def test_el_entrypoint_lo_instala_desde_el_volumen_o_una_url(self) -> None:
+        self.assertIn("catastro.gz", self.entrypoint)
+        self.assertIn("CLIMATE3D_CATASTRO_URL", self.entrypoint)
+        self.assertIn("--instalar", self.entrypoint)
+
+    def test_si_no_se_puede_instalar_el_contenedor_arranca_igual(self) -> None:
+        # `set -e` mataría el arranque por un dato opcional.
+        self.assertIn(
+            'if "$CLIMATE3D_PYTHON" /app/app/tools/catastro.py --instalar',
+            self.entrypoint,
+        )
+
+
+class ElIndiceNoSeVersiona(unittest.TestCase):
+    def test_el_indice_publicado_esta_ignorado(self) -> None:
+        # 125 MB en git: push rechazado o un repo que nadie quiere clonar.
+        ignorados = (RAIZ / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("catastro.gz", ignorados)
 
 
 class ElSelloDeCommitDeLaImagen(unittest.TestCase):
@@ -427,6 +508,25 @@ class ElSelloDeCommitDeLaImagen(unittest.TestCase):
         }
         destinos = set(re.findall(r"goto\s+(\w+)", self.bat))
         self.assertEqual(destinos - etiquetas, set())
+
+
+class SinDiscoDelAutor(unittest.TestCase):
+    """El disco D: era el del autor: ningún default puede apuntar ahí.
+
+    En una PC con un D: clonado la app escribía en `D:\\Users\\guill\\dataset era5`
+    sin preguntar. Lo que no puede volver es un default (ni un mensaje) que lo
+    proponga; la comparación de migración de `comun/rutas.py` sólo compara texto
+    contra la configuración y no toca el disco.
+    """
+
+    def test_los_lanzadores_y_la_plantilla_no_proponen_el_disco_d(self) -> None:
+        for nombre in ("setup.ps1", "ARRANCAR.ps1", "env.example", "ARRANCAR-DOCKER.bat"):
+            texto = (DESPLIEGUE / nombre).read_text(encoding="utf-8")
+            for numero, linea in enumerate(texto.splitlines(), 1):
+                for aguja in ("D:\\", "D:/"):
+                    self.assertNotIn(
+                        aguja, linea, f"{nombre}:{numero}: {linea.strip()}"
+                    )
 
 
 class ElAsistenteDeConfiguracion(unittest.TestCase):

@@ -191,7 +191,7 @@ def bajar(s: requests.Session, url: str, destino: Path) -> None:
     except OSError as exc:
         raise SystemExit(
             f"No se pudo crear la carpeta de descarga {destino.parent}: {exc}. "
-            "Revisa que la unidad/ruta exista (por ejemplo, D:\\nisar) o cambia "
+            "Revisa que la unidad/ruta exista (por ejemplo, <datos>\\nisar) o cambia "
             "CLIMATE3D_NISAR a otra carpeta."
         ) from exc
     if destino.is_file() and destino.stat().st_size >= MIN_BYTES:

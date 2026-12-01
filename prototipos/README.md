@@ -165,7 +165,7 @@ Usa el vestuario de `poster_goes_realista.py` y las bandas que baja
 
 ```powershell
 .venv\Scripts\python.exe prototipos\poster_goes_truecolor.py --desde 2026-10-24T16:40 --px 2400
-.venv\Scripts\python.exe prototipos\poster_goes_truecolor.py --frames "D:\...\frames_G19_truecolor" --n 24
+.venv\Scripts\python.exe prototipos\poster_goes_truecolor.py --frames "C:\...\frames_G19_truecolor" --n 24
 ```
 
 - `--px` por defecto es 8360: la resolución nativa de 1 km.

@@ -47,12 +47,12 @@ La raíz la define un solo archivo, [`../comun/rutas.py`](../comun/rutas.py), y 
 cambia sin tocar código:
 
 ```powershell
-$env:CLIMATE3D_DATOS = "D:\mi\carpeta\datos"
+$env:CLIMATE3D_DATOS = "C:\mi\carpeta\datos"
 ```
 
-Por defecto apunta a `~/climate3d/datos` (o a la que el asistente guardó en
-`config.json`). Ahí viven los `.nc`/`.npz` de entrada y `salidas/` con los PNG,
-frames y videos.
+Por defecto apunta a `<repo>/.datos-climate3d` (adentro del repo; o a la que el
+asistente guardó en `config.json`). Ahí viven los `.nc`/`.npz` de entrada y `salidas/`
+con los PNG, frames y videos.
 
 ---
 
@@ -117,10 +117,10 @@ sombra exterior, tarjeta de leyenda y rampa `clean_ir` de NASA Worldview.
 
 ```powershell
 # Póster
-.venv\Scripts\python.exe prototipos\poster_goes_realista.py --px 2400 --out D:\...\poster_G19_C13_realista.png
+.venv\Scripts\python.exe prototipos\poster_goes_realista.py --px 2400 --out C:\...\poster_G19_C13_realista.png
 
 # Serie numerada para animar
-.venv\Scripts\python.exe prototipos\poster_goes_realista.py --frames "D:\...\frames_G19_C13_realista" --n 144
+.venv\Scripts\python.exe prototipos\poster_goes_realista.py --frames "C:\...\frames_G19_C13_realista" --n 144
 ```
 
 - La escala por defecto es la **física de la rampa** (`-92.1` a `56.9 °C`), no
@@ -177,7 +177,7 @@ luces de ciudad.
 ```powershell
 .venv\Scripts\python.exe descargar\geocolor.py --globo --desde 2026-10-15T20:00 --n 24 --px 600
 .venv\Scripts\python.exe cuadros\cuadros_geocolor.py --globo --desde 2026-10-15T20:00 --n 24 --px 600
-.venv\Scripts\python.exe animar\armar.py --frames "D:\...\frames_geocolor_globo_2026-10-15T2000_24f_600px" --fps 8
+.venv\Scripts\python.exe animar\armar.py --frames "C:\...\frames_geocolor_globo_2026-10-15T2000_24f_600px" --fps 8
 ```
 
 - El warp a Orthographic va **por franjas de filas**: a 2712 px el pico de memoria
@@ -334,7 +334,7 @@ Un solo par de scripts para tres modelos (`ifs`, `aifs-ens`, `aifs-single`).
 .venv\Scripts\python.exe cuadros\cuadros_precipitacion.py --modelo aifs-ens --fecha 2026-10-20 --ciclo 12 --hasta-hora 360 --paso 6
 
 # 3) MP4
-.venv\Scripts\python.exe animar\armar.py --frames "D:\...\frames_precipitacion_aifs_ens_globo_2026-10-20T1200_61f_2712px" --fps 12.5
+.venv\Scripts\python.exe animar\armar.py --frames "C:\...\frames_precipitacion_aifs_ens_globo_2026-10-20T1200_61f_2712px" --fps 12.5
 ```
 
 - **Ventana de 4 días**: ECMWF Open Data sólo conserva corridas recientes.
@@ -355,7 +355,7 @@ Un solo par de scripts para tres modelos (`ifs`, `aifs-ens`, `aifs-single`).
 
 - La climatología se construye **una vez** (~7 min) y se cachea en
   `DATOS/climatologia_era5_t2m_mes_hora.npz`; `--forzar-climatologia` la rehace.
-- `era5_t2m_2024-2026.nc` se busca en `DATOS`, `D:\Users\guill\Desktop` y la raíz
+- `era5_t2m_2024-2026.nc` se busca en `DATOS` y en las carpetas de `CLIMATE3D_EXTRA_DIRS` (más la raíz
   del repo (`ERA5_EXTRA_DIRS`).
 - La banda neutra `[-0.5, +0.5] °C` es transparente: se ve la base del globo.
 

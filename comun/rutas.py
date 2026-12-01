@@ -16,12 +16,13 @@ configuración → default de la plataforma**.
   ``~/.config/climate3d/config.json`` fuera) lo escribe el asistente de arranque con lo
   que el usuario elige. ``CLIMATE3D_CONFIG`` lo puede mover. Sin archivo, todo sigue
   funcionando como siempre.
-- En Windows el default es ``~/climate3d/datos`` (una carpeta del usuario, no una
-  ruta del autor), con ``<DATOS>\\.media`` para los artefactos y ``<DATOS>\\nisar``
-  para los ``.h5``: una sola carpeta para todo. En el contenedor, ``/data`` y
-  ``/data/.media``. Una instalación vieja que ya descargaba en otra carpeta la
-  conserva porque el asistente la guardó en el archivo de configuración; si no,
-  se elige una vez al arrancar.
+- En Windows el default es ``<repo>/.datos-climate3d`` (adentro del repo, ignorada
+  por git: no depende del home ni del nombre del usuario), con ``<DATOS>\\.media``
+  para los artefactos y ``<DATOS>\\nisar`` para los ``.h5``: una sola carpeta para
+  todo. En el contenedor, ``/data`` y ``/data/.media``. Una instalación vieja que
+  ya descargaba en otra carpeta la conserva porque el asistente la guardó en el
+  archivo de configuración; el asistente no pregunta nada: usa la guardada si
+  sirve y, si no, la del repo.
 
 Una ruta guardada **en una unidad que no existe** (``D:\\Dataset era`` en una PC sin
 ``D:``, por ejemplo una configuración copiada de otra máquina) no se usa: se cae al
@@ -46,6 +47,11 @@ from pathlib import Path
 # Raíz del repositorio: este archivo vive en comun/, un nivel por debajo.
 RAIZ = Path(__file__).resolve().parents[1]
 
+#: Carpeta de datos por defecto, adentro del repo e ignorada por git.
+#: No depende del nombre del usuario ni del home de la máquina: una PC que se
+#: llama distinto (o sin `Usuario Invitado`) usa la misma ruta relativa.
+NOMBRE_DATOS_REPO = ".datos-climate3d"
+
 # La ruta histórica del autor (`D:\Users\guill\dataset era5`) NO es fallback: en una
 # PC donde esa carpeta existe (un D: clonado, una copia de los datos) la app se iba
 # sola ahí y los renders morían con "No existe ...". El asistente la detecta si quedó
@@ -56,14 +62,16 @@ RUTA_LEGADA = r"D:\Users\guill\dataset era5"
 def ruta_por_defecto(plataforma: str | None = None) -> Path:
     """Raíz de datos de una instalación nueva, sin configuración previa.
 
-    En el contenedor es el volumen ``/data``; fuera de él, una carpeta del usuario
-    (``~/climate3d/datos``), que no depende de cómo se llame quien lo corre.
+    En el contenedor es el volumen ``/data``; fuera de él, una carpeta **dentro del
+    repo** (``<repo>/.datos-climate3d``), ignorada por git. No se usa el home del
+    usuario: en otra PC ese nombre cambia (``Usuario Invitado``, otro perfil) y la
+    ruta dejaba de existir.
 
     Acepta ``plataforma`` igual que el resto del módulo: resolver por ``os.name``
     hacía que preguntar por otra plataforma devolviera la ruta del host.
     """
     if _plataforma(plataforma) == "nt":
-        return Path.home() / "climate3d" / "datos"
+        return RAIZ / NOMBRE_DATOS_REPO
     return Path(RUTA_CONTENEDOR)
 
 

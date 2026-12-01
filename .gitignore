@@ -19,7 +19,7 @@ AHI-L1b-FLDK/
 # Generated animations (heavy; regenerate with the scripts)
 *.gif
 
-# Generated outputs (must live under D:\..., never in the repo)
+# Generated outputs (must live outside the repo)
 poster_*.png
 animacion_*.png
 vista_*.png
@@ -28,6 +28,10 @@ frames_*/
 # Artefactos locales de salidas y validación (datos del usuario, no del repo)
 /salidas/
 /validacion/
+
+# Datos y caché por defecto, adentro del repo (una instalación nueva escribe acá;
+# no se versiona: son varios GB de .nc, PNG y MP4)
+/.datos-climate3d/
 
 # Logs
 *.log
@@ -92,3 +96,10 @@ odd/
 # Validacion NISAR: caches y figuras regenerables (los informes si se versionan)
 validacion/**/*.npy
 validacion/**/*.png
+
+# Indice publicado del catastro (125 MB): se instala desde el lanzador, no se
+# versiona. GitHub rechaza archivos de mas de 100 MB y clonar el repo no es
+# bajar datos.
+catastro.gz
+catastro.gz.sha256
+/publicado/

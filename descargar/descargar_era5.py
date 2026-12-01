@@ -6,7 +6,7 @@ la resolución temporal suficiente para las climatologías del póster de anomal
 Uso (desde la raíz del proyecto):
 
     .venv\\Scripts\\python.exe descargar\\descargar_era5.py
-    .venv\\Scripts\\python.exe descargar\\descargar_era5.py --out D:\\otra\\ruta
+    .venv\\Scripts\\python.exe descargar\\descargar_era5.py --out C:\\otra\\ruta
     .venv\\Scripts\\python.exe descargar\\descargar_era5.py --force   # re-descargar
 
 Requiere `cdsapi` y la API key configurada en `~/.cdsapirc`.

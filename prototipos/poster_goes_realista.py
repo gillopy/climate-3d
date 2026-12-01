@@ -25,7 +25,7 @@ Uso (desde la raíz del proyecto):
     .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py
     .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py --nc "...\\OR_ABI-....nc"
     .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py --px 2712 --paleta clean_ir
-    .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py --frames "D:\\...\\frames_x" --n 24
+    .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py --frames "C:\\...\\frames_x" --n 24
     .venv\\Scripts\\python.exe prototipos\\poster_goes_realista.py --help   # no toca la red
 """
 from __future__ import annotations

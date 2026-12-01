@@ -25,7 +25,7 @@ toca la red: la descarga vive entera en `descargar/`.
 2. Si los datos viven en otro lado, exportá `CLIMATE3D_DATOS` y no toques código:
 
    ```powershell
-   $env:CLIMATE3D_DATOS = "D:\mi\carpeta\era5"
+   $env:CLIMATE3D_DATOS = "C:\mi\carpeta\era5"
    ```
 
 3. Verificá que los módulos importan sin red:

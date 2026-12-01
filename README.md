@@ -65,21 +65,22 @@ a paso.
 
 ## Dónde viven los datos
 
-Los `.nc` pesan varios GB y las salidas también, así que **no van al repo**. Las raíces las
-define un solo archivo, [`comun/rutas.py`](./comun/rutas.py): una instalación nueva usa
-`~/climate3d/datos` (en el contenedor, `/data`), y el asistente de arranque guarda la que
-elijas. No hay rutas del autor como fallback: una carpeta que exista de casualidad en otra
-máquina nunca se usa sola.
+Las raíces las define un solo archivo, [`comun/rutas.py`](./comun/rutas.py): una instalación
+nueva usa `<repo>/.datos-climate3d` (en el contenedor, `/data`), **adentro del repo e
+ignorada por git**: no depende del usuario ni del home. Como los `.nc` pesan varios GB, si
+no querés eso en el repo (o el repo está en OneDrive) apuntá `CLIMATE3D_DATOS` a otro disco;
+el asistente guarda la que elijas. No hay rutas del autor como fallback: una carpeta que
+exista de casualidad en otra máquina nunca se usa sola.
 
 Si tus datos están en otro lado, no toques código:
 
 ```powershell
-$env:CLIMATE3D_DATOS = "D:\mi\carpeta\datos"
+$env:CLIMATE3D_DATOS = "C:\mi\carpeta\datos"
 ```
 
 | Variable | Qué mueve | Default |
 | --- | --- | --- |
-| `CLIMATE3D_DATOS` | datos crudos y `salidas/` | `~/climate3d/datos` |
+| `CLIMATE3D_DATOS` | datos crudos y `salidas/` | `<repo>/.datos-climate3d` |
 | `CLIMATE3D_MEDIA` | artefactos de los jobs, historial y cachés | `<DATOS>/.media` |
 | `CLIMATE3D_NISAR` | los `.h5` de NISAR | `<DATOS>/nisar` |
 | `CLIMATE3D_CATASTRO` | shapefile o carpeta del catastro del SNC | `<DATOS>/catastro` |

@@ -11,7 +11,7 @@
     .\setup.ps1
 
 .EXAMPLE
-    .\setup.ps1 -DataDir D:\clima -Port 8080
+    .\setup.ps1 -DataDir C:\clima -Port 8080
 
 .EXAMPLE
     .\setup.ps1 -SoloConfigurar
@@ -100,10 +100,9 @@ if (-not $PSBoundParameters.ContainsKey('Port') -and $previo.ContainsKey('PORT')
 
 
 Paso '[2/6] Carpeta de datos (los .nc y las salidas)'
-$sugerida = 'D:\climate3d-data'
-if (-not (Test-Path -LiteralPath 'D:\')) {
-    $sugerida = Join-Path $env:USERPROFILE 'climate3d-data'
-}
+# Default portable: adentro del repo (ignorada por git), nunca un disco ni un perfil
+# de otra maquina.
+$sugerida = Join-Path (Split-Path -Parent $raiz) '.datos-climate3d'
 # La configuracion existente manda: el default de arriba solo sirve la primera vez.
 if ($previo.ContainsKey('DATA_DIR')) { $sugerida = $previo['DATA_DIR'] }
 if ([string]::IsNullOrWhiteSpace($DataDir)) {
@@ -129,7 +128,7 @@ foreach ($od in @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)
     }
 }
 # Respaldo por si la carpeta está redirigida y las variables de OneDrive no lo dicen:
-# un segmento exacto, no una subcadena (D:/onedrive-archivo es válido).
+# un segmento exacto, no una subcadena (C:/onedrive-archivo es válido).
 if ($DataDir -match '(?i)/(onedrive)(/|$)') {
     Fallar 'esa carpeta está dentro de OneDrive. Elegí una carpeta fuera de la nube: son varios GB.'
 }

@@ -1,7 +1,7 @@
 # `datos/` — datos auxiliares
 
 Datos chicos que sí viven en el repositorio (a diferencia de los `.nc` satelitales,
-que van a `D:\`).
+que van a una carpeta fuera del repo).
 
 ---
 

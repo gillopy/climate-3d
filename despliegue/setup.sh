@@ -47,7 +47,8 @@ docker compose version >/dev/null 2>&1 \
 ok 'Docker responde.'
 
 paso '[2/6] Carpeta de datos (los .nc y las salidas)'
-sugerida="$HOME/climate3d-data"
+# Default portable: adentro del repo (ignorada por git), nunca un home de otra máquina.
+sugerida="$(cd .. && pwd)/.datos-climate3d"
 DATA_DIR="$DATA_DIR_IN"
 if [ -z "$DATA_DIR" ]; then
     printf '  ¿Dónde guardamos los datos? [%s] ' "$sugerida"
