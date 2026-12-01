@@ -683,6 +683,19 @@ class IndicePrearmado(unittest.TestCase):
         self.assertFalse(cuerpo["requiere_indice"])
         self.assertEqual(cuerpo["total"], 3)
 
+    def test_instalar_rechaza_un_gz_cortado(self):
+        publicado = herramienta.exportar_indice(self.base / "publicado" / "catastro.sqlite3")
+        mitad = publicado.stat().st_size // 2
+        with publicado.open("r+b") as archivo:
+            archivo.truncate(mitad)
+
+        with self.assertRaises(ValueError) as contexto:
+            herramienta.instalar_indice(publicado)
+
+        # Sin el catch, un EOFError llegaba como traceback al lanzador.
+        self.assertIn("incompleto", str(contexto.exception))
+        self.assertEqual(catastro.estado()["parcelas"], 4)
+
     def _cambiar_esquema(self, valor: int) -> None:
         con = sqlite3.connect(catastro.ruta_indice())
         try:

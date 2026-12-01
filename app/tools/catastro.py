@@ -30,6 +30,7 @@ import shutil
 import sys
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -94,8 +95,16 @@ def _traer(origen: str, destino: Path) -> None:
 
 
 def _descomprimir(comprimido: Path, destino: Path) -> None:
-    with gzip.open(comprimido, "rb") as entrada, destino.open("wb") as salida:
-        shutil.copyfileobj(entrada, salida, 1024 * 1024)
+    try:
+        with gzip.open(comprimido, "rb") as entrada, destino.open("wb") as salida:
+            shutil.copyfileobj(entrada, salida, 1024 * 1024)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        # Una descarga cortada a mitad se ve como un .gz valido por el magic
+        # number: sin esto el launcher mostraba un traceback en vez del motivo.
+        raise ValueError(
+            "el archivo publicado esta incompleto o no es un .gz valido: "
+            "volve a bajarlo (y pasá el .sha256 para detectarlo antes)"
+        ) from exc
 
 
 def instalar_indice(origen: str | Path, sha256: str | None = None) -> Path:
