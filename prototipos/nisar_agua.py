@@ -24,12 +24,49 @@ sys.path.insert(0, str(RAIZ / "comun"))
 import nisar  # noqa: E402
 
 
+def umbral_auto(
+    db_hh,
+    percentil: float = 2.0,
+    lo: float = -22.0,
+    hi: float = -18.0,
+) -> float:
+    """Percentil pedido del HH finito, acotado a ``[lo, hi]``.
+
+    El agua abierta es la cola oscura de HH; el percentil bajo de la caja se
+    adapta a la escena sin cruzar los límites físicos del agua. El piso ``lo``
+    es el agua mas oscura que se espera y ``hi`` el limite donde ya se cuela
+    suelo humedo. Si no hay valores finitos devuelve ``lo``.
+
+    Ojo: es un umbral conservador (nucleo de agua). En escenas con embalses
+    grandes el percentil 2 deja afuera los bordes someros; por eso el producto
+    informa la banda de sensibilidad a +-2 dB.
+    """
+    valores = np.asarray(db_hh, dtype=float)
+    finitos = valores[np.isfinite(valores)]
+    if finitos.size == 0:
+        return float(lo)
+    umbral = float(np.percentile(finitos, percentil))
+    return float(min(hi, max(lo, umbral)))
+
+
+def _umbral_hh(texto: str):
+    """Tipo de ``--hh-max``: ``auto`` o un número en dB, con error de argparse."""
+    if texto.strip().lower() == "auto":
+        return "auto"
+    return float(texto)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--h5", required=True)
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=1400)
-    ap.add_argument("--hh-max", type=float, default=-20.0, help="umbral de agua en HH (dB)")
+    ap.add_argument(
+        "--hh-max",
+        type=_umbral_hh,
+        default=-20.0,
+        help="umbral de agua en HH (dB), o 'auto' para el percentil 2 acotado a [-22,-18]",
+    )
     ap.add_argument("--hv-max", type=float, default=-25.0, help="umbral de agua en HV (dB)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--geojson", default=None)
@@ -37,7 +74,9 @@ def main() -> int:
 
     px = max(800, min(int(args.px), 4096))
     salida = Path(args.out)
-    hh_max = float(args.hh_max)
+    hh_max_arg = args.hh_max
+    modo_auto = isinstance(hh_max_arg, str) and hh_max_arg.strip().lower() == "auto"
+    hh_max_fijo = None if modo_auto else float(hh_max_arg)
     hv_max = float(args.hv_max)
 
     print(f"abriendo {Path(args.h5).name}")
@@ -55,6 +94,16 @@ def main() -> int:
         hv, _, _ = nisar.orientar(rec_hv)
         db_hh = nisar.a_db(hh)
         db_hv = nisar.a_db(hv)
+        # Percentil 1 crudo como diagnóstico; el umbral de auto sale del p2
+        # acotado a [-22,-18] (ver `umbral_auto`).
+        hh_finitos = db_hh[np.isfinite(db_hh)]
+        hh_p1_db = (
+            float(np.percentile(hh_finitos, 1.0)) if hh_finitos.size else -22.0
+        )
+        modo_umbral = "auto" if modo_auto else "fijo"
+        hh_max = umbral_auto(db_hh, 2.0) if modo_auto else hh_max_fijo
+        if modo_auto:
+            print(f"umbral automatico HH: {hh_max:.2f} dB (p1 {hh_p1_db:.2f} dB)")
         valido = np.isfinite(db_hh) & np.isfinite(db_hv)
         agua = nisar.mayoria3(
             valido & (db_hh < hh_max) & (db_hv < hv_max)
@@ -72,6 +121,23 @@ def main() -> int:
         agua_pct = 100.0 * agua_px / valido_px
         hh_media = float(np.nanmean(db_hh[agua])) if agua_px else 0.0
         hv_media = float(np.nanmean(db_hv[agua])) if agua_px else 0.0
+
+        # Banda de sensibilidad: el umbral fijo no es estable entre escenas (el
+        # agua de esta caja esta en HH ~-21 y el default -20 deja afuera los
+        # bordes), asi que se informa cuanto cambia el area a +-2 dB. Un solo
+        # numero de hectareas esconde esa dependencia.
+        banda: dict[str, float] = {}
+        for etiqueta, corrimiento in (("menos2", -2.0), ("base", 0.0), ("mas2", 2.0)):
+            mascara_b = nisar.mayoria3(
+                valido & (db_hh < hh_max + corrimiento) & (db_hv < hv_max)
+            ) & valido
+            banda[etiqueta] = round(
+                nisar.hectareas(int(mascara_b.sum()), mpp_x, mpp_y), 1
+            )
+        print(
+            f"banda +-2 dB: {banda['menos2']:.0f} / {banda['base']:.0f} / "
+            f"{banda['mas2']:.0f} ha"
+        )
 
         vmin, vmax = nisar.limites(db_hh)
         rgb = nisar.paleta("gray", nisar.normalizar(db_hh, vmin, vmax))
@@ -111,10 +177,15 @@ def main() -> int:
             "mpp": round(mpp, 3),
             "px": [ancho, alto],
             "hh_max_db": hh_max,
+            "hh_p1_db": round(hh_p1_db, 2),
+            "modo_umbral": modo_umbral,
             "hv_max_db": hv_max,
             "area_ha": round(area_ha, 1),
             "agua_ha": round(agua_ha, 1),
             "agua_pct": round(agua_pct, 2),
+            # Area a hh_max -2/+2 dB con el mismo HV: muestra cuanto depende el
+            # resultado del umbral. No es un intervalo de confianza.
+            "agua_ha_banda": banda,
             "hh_medio_agua_db": round(hh_media, 2),
             "hv_medio_agua_db": round(hv_media, 2),
             "pixeles_validos": valido_px,

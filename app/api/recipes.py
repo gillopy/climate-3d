@@ -154,8 +154,27 @@ def _fps(params: dict[str, Any]) -> str:
         return "12"
 
 
-def _bool(params: dict[str, Any], clave: str) -> bool:
-    return bool(params.get(clave, False))
+def _bool(params: dict[str, Any], clave: str, por_defecto: bool = False) -> bool:
+    return bool(params.get(clave, por_defecto))
+
+
+def _umbral_agua(valor: Any) -> str:
+    """Umbral de HH del producto agua: un valor en dB o el literal "auto".
+
+    El visor manda `Number("")` = 0 cuando el campo queda vacio, y 0 dB no es un
+    umbral de agua: convierte la mascara en "todo lo que tenga HV bajo". Vacio,
+    no finito o fuera de rango vuelve al default de siempre; "auto" se pasa tal
+    cual y el script elige el percentil de la escena.
+    """
+    if isinstance(valor, str) and valor.strip().lower() == "auto":
+        return "auto"
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return "-20"
+    if not math.isfinite(numero):
+        return "-20"
+    return f"{max(-40.0, min(numero, 0.0)):g}"
 
 
 #: Cuántos cuadros ofrece "Últimos datos". Es la lista cerrada de la UI.
@@ -2662,10 +2681,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             expected=5,
         )
     elif producto == "agua":
-        try:
-            hh_max = max(-40.0, min(float(params.get("hh_max", -20.0)), 0.0))
-        except (TypeError, ValueError):
-            hh_max = -20.0
+        hh_max = _umbral_agua(params.get("hh_max", -20.0))
         try:
             hv_max = max(-40.0, min(float(params.get("hv_max", -25.0)), 0.0))
         except (TypeError, ValueError):
@@ -2678,7 +2694,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 "--h5", str(h5),
                 "--bbox", bbox_final,
                 "--px", str(px),
-                "--hh-max", f"{hh_max:g}",
+                "--hh-max", hh_max,
                 "--hv-max", f"{hv_max:g}",
                 "--out", str(work / f"nisar_agua_{px}.png"),
                 "--geojson", geojson,
@@ -2686,9 +2702,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             expected=5,
         )
     elif producto == "sme2":
-        algoritmo = str(params.get("algoritmo") or "PMI").strip().upper()
-        if algoritmo not in ("DSG", "PMI", "TSR", "COMPARAR"):
-            algoritmo = "PMI"
+        algoritmo = str(params.get("algoritmo") or "RECOMENDADO").strip().upper()
+        if algoritmo not in ("RECOMENDADO", "DSG", "PMI", "TSR", "COMPARAR"):
+            algoritmo = "RECOMENDADO"
         if algoritmo == "COMPARAR":
             render = Step(
                 kind="render",
@@ -2844,10 +2860,14 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             except (TypeError, ValueError):
                 mmu_ha = 0.5
             # Detector ndvi (regimen sub-hectarea en dosel denso, Mbaracayu): la
-            # caida de NDVI detecta y el radar corrobora a +-20 m. Empareje
-            # verificado: mono-mirada (ml 1) para que el multilook de 50 m no
-            # diluya parches <1 ha, y MMU 0,1 ha para no descartarlos. El
-            # umbral sigue siendo del usuario (4 dB en la receta del visor).
+            # caida de NDVI detecta y el radar corrobora a +-20 m, con MMU 0,1 ha
+            # para no descartar parches <1 ha. El umbral sigue siendo del usuario
+            # (4 dB en la receta del visor).
+            #
+            # El multilook NO se toca aca: el NDVI se compone sobre la grilla de
+            # analisis, asi que forzar `--ml 1` solo cambiaba la resolucion del
+            # radar y el mismo par daba 26,65 % o 34,0 % de perdida segun el
+            # detector elegido.
             detector = str(params.get("detector") or "radar").lower()
             if detector not in ("radar", "ndvi"):
                 detector = "radar"
@@ -2879,12 +2899,17 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                     *(["--baseline", str(baseline)] if baseline >= 2 else []),
                     *(["--cov-max", f"{cov_max:g}"] if cov_max > 0 else []),
                     *(["--guardia-hh", f"{guardia_hh:g}"] if guardia_hh > 0 else []),
-                    *(["--detector", "ndvi", "--ml", "1"] if detector == "ndvi" else []),
+                    *(["--detector", "ndvi"] if detector == "ndvi" else []),
                     *(["--mmu-ha", f"{mmu_ha:g}"] if mmu_ha > 0 else []),
                     # Calidad: cortar si el par mezcla madurez de colección
                     # (BETA/PROVISIONAL/VALIDATED); el salto puede ser del
                     # reprocesamiento y no del terreno.
                     *(["--exigir-madurez"] if _bool(params, "exigir_madurez") else []),
+                    # CRID: dos VALIDATED pueden venir de versiones distintas
+                    # (P05023 vs P05036) y el corrimiento radiometrico se ve igual
+                    # que una perdida de bosque. Encendido por defecto en el visor.
+                    *(["--exigir-crid"]
+                      if _bool(params, "exigir_crid", True) else []),
                     # Agua permanente: opt-in. La hidrografía sale de
                     # <datos>/agua (descargar/agua.py) o de --agua-ruta.
                     *(["--agua"] if _bool(params, "agua") else []),

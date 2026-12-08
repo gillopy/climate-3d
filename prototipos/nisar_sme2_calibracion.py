@@ -1,10 +1,15 @@
-"""Comparacion/validacion interna de las tres capas de humedad NISAR SME2.
+"""Comparacion/validacion interna de las capas de humedad NISAR SME2.
 
-No inventa una capa calibrada: recorta la misma caja sobre DSG, PMI y TSR y
-escribe un informe con cobertura, calidad, medianas y comparaciones por pares
-(bias, RMSE y correlacion). Sirve para decidir que capa usar y para documentar
-por que el producto PROVISIONAL no se puede calibrar en absoluto sin verdad de
-campo.
+No inventa una capa calibrada: recorta la misma caja sobre la capa recomendada
+del producto (RECOMENDADO), DSG, PMI y TSR, usa un estiramiento p2..p98 comun
+a los cuatro paneles y escribe un informe con cobertura, calidad, medianas y
+comparaciones por pares (bias, RMSE y correlacion).
+
+La recomendacion del informe se corrige con los hechos medidos: el bit 0 del
+flag combinado marca la capa recomendada; el resto de los pixeles queda fuera
+por vegetacion densa (VWC > 5 kg/m2) o por falta de retrieval. El producto es
+PROVISIONAL y no hay verdad de campo. SME2 no resuelve cauces: para rios hay
+que usar GCOV (producto agua).
 
     .venv\\Scripts\\python.exe prototipos\\nisar_sme2_calibracion.py \
         --h5 ESCENA.h5 --bbox -55.491943,-25.083111,-54.610291,-24.246965 \
@@ -27,16 +32,25 @@ import matplotlib.pyplot as plt  # noqa: E402
 from PIL import Image  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(RAIZ / "comun"))
+for candidato in (RAIZ / "comun", Path(__file__).resolve().parent):
+    if str(candidato) not in sys.path:
+        sys.path.insert(0, str(candidato))
 
 import nisar  # noqa: E402  (argv_bbox: la caja empieza con "-")
+from nisar_sme2 import (  # noqa: E402
+    RELLENO,
+    SUPERFICIE_SIN_RETRIEVAL,
+    VEGETACION_DENSA,
+    algoritmos_desde_flag,
+    estirar,
+    recomendado_desde_flag,
+)
 
 FONDO = "#0b0c0d"
 TINTA = "#d0d6e0"
 TENUE = "#8a8f98"
 FILETE = "#23252a"
-RELLENO = -9999.0
-ALGORITMOS = ("DSG", "PMI", "TSR")
+CAPAS = ("RECOMENDADO", "DSG", "PMI", "TSR")
 
 
 def _caja(texto: str) -> tuple[float, float, float, float]:
@@ -91,6 +105,29 @@ def _borde(ax, ruta: str | None) -> None:
                 )
 
 
+def _recorte(arreglo, r0, r1, c0, c1, invertir_lon, invertir_lat):
+    recorte = arreglo[r0:r1, c0:c1]
+    if invertir_lon:
+        recorte = recorte[:, ::-1]
+    if invertir_lat:
+        recorte = recorte[::-1, :]
+    return recorte
+
+
+def _auxiliar(rejilla, ruta, r0, r1, c0, c1, invertir_lon, invertir_lat):
+    try:
+        arreglo = np.asarray(rejilla[ruta][...])
+    except (KeyError, TypeError):
+        return None
+    return _recorte(arreglo, r0, r1, c0, c1, invertir_lon, invertir_lat)
+
+
+def _ronda(valor, decimales: int = 4):
+    if valor is None:
+        return None
+    return round(float(valor), decimales)
+
+
 def _comparar(
     escena: Path,
     oeste: float,
@@ -122,25 +159,43 @@ def _comparar(
             lat_c = lat_c[::-1]
 
         datos: dict[str, dict] = {}
-        for algoritmo in ALGORITMOS:
-            grupo = rejilla[f"algorithmCandidates/{algoritmo}"]
-            humedad = np.asarray(
-                grupo["soilMoisture"][r0:r1, c0:c1], dtype=float
+        flag_combinado = None
+        for nombre in CAPAS:
+            combinado = nombre == "RECOMENDADO"
+            grupo = rejilla if combinado else rejilla[f"algorithmCandidates/{nombre}"]
+            humedad = _recorte(
+                np.asarray(grupo["soilMoisture"][...], dtype=float),
+                r0,
+                r1,
+                c0,
+                c1,
+                invertir_lon,
+                invertir_lat,
             )
-            calidad = np.asarray(grupo["retrievalQualityFlag"][r0:r1, c0:c1])
-            incertidumbre = np.asarray(
-                grupo["soilMoistureUncertainty"][r0:r1, c0:c1], dtype=float
+            calidad = _recorte(
+                np.asarray(grupo["retrievalQualityFlag"][...]),
+                r0,
+                r1,
+                c0,
+                c1,
+                invertir_lon,
+                invertir_lat,
             )
-            if invertir_lon:
-                humedad = humedad[:, ::-1]
-                calidad = calidad[:, ::-1]
-                incertidumbre = incertidumbre[:, ::-1]
-            if invertir_lat:
-                humedad = humedad[::-1, :]
-                calidad = calidad[::-1, :]
-                incertidumbre = incertidumbre[::-1, :]
+            if combinado:
+                flag_combinado = calidad
+            incertidumbre = _recorte(
+                np.asarray(grupo["soilMoistureUncertainty"][...], dtype=float),
+                r0,
+                r1,
+                c0,
+                c1,
+                invertir_lon,
+                invertir_lat,
+            )
             valido = np.isfinite(humedad) & (humedad != RELLENO)
-            limpio = valido & (calidad == 0)
+            recomendado = valido & recomendado_desde_flag(
+                calidad, combinado=combinado
+            )
             valores = humedad[valido]
             inc_validas = incertidumbre[
                 valido & np.isfinite(incertidumbre) & (incertidumbre != RELLENO)
@@ -148,30 +203,76 @@ def _comparar(
             mediana = float(np.median(valores)) if valores.size else None
             p10 = float(np.percentile(valores, 10)) if valores.size else None
             p90 = float(np.percentile(valores, 90)) if valores.size else None
-            datos[algoritmo] = {
+            pct_celdas = 100.0 * float(recomendado.sum()) / max(1, valido.size)
+            pct_validos = 100.0 * float(recomendado.sum()) / max(1, valido.sum())
+            datos[nombre] = {
                 "humedad": humedad,
                 "valido": valido,
-                "limpio": limpio,
+                "recomendado": recomendado,
                 "mediana": mediana,
                 "p10": p10,
                 "p90": p90,
                 "valido_pct": 100.0 * float(valido.mean()),
-                "limpio_pct": 100.0 * float(limpio.sum()) / max(1, valido.sum()),
+                # RECOMENDADO se mide sobre todas las celdas de la caja; el
+                # "limpio" de un candidato, sobre los pixeles con dato.
+                "calidad_pct": pct_celdas if combinado else pct_validos,
                 "incertidumbre_media": (
                     float(inc_validas.mean()) if inc_validas.size else None
                 ),
             }
+            etiqueta = "recomendado" if combinado else "limpio"
             print(
-                f"{algoritmo}: mediana {mediana:.3f} · "
-                f"{datos[algoritmo]['valido_pct']:.1f}% valido · "
-                f"{datos[algoritmo]['limpio_pct']:.1f}% limpio"
+                f"{nombre}: mediana {mediana if mediana is None else round(mediana, 3)} · "
+                f"{datos[nombre]['valido_pct']:.1f}% valido · "
+                f"{datos[nombre]['calidad_pct']:.1f}% {etiqueta}"
             )
 
-        def comparar(a: str, b: str, solo_limpio: bool) -> dict | None:
+        superficie = _auxiliar(
+            rejilla, "surfaceQualityFlag", r0, r1, c0, c1, invertir_lon, invertir_lat
+        )
+        agua = _auxiliar(
+            rejilla,
+            "ancillaryData/waterbodyFraction",
+            r0,
+            r1,
+            c0,
+            c1,
+            invertir_lon,
+            invertir_lat,
+        )
+        base = datos["RECOMENDADO"]["valido"]
+        celdas_caja = int(base.size)
+        vegetacion_densa_pct = 0.0
+        sin_retrieval_pct = 0.0
+        if superficie is not None:
+            base_i = np.asarray(superficie, dtype=np.int64)
+            valida_superficie = base_i != int(RELLENO)
+            vegetacion = valida_superficie & (
+                (base_i & VEGETACION_DENSA) != 0
+            )
+            sin_retrieval = valida_superficie & (
+                (base_i & SUPERFICIE_SIN_RETRIEVAL) == SUPERFICIE_SIN_RETRIEVAL
+            )
+            total = float(max(1, celdas_caja))
+            vegetacion_densa_pct = 100.0 * float(vegetacion.sum()) / total
+            sin_retrieval_pct = 100.0 * float(sin_retrieval.sum()) / total
+        agua_fraccion_media = 0.0
+        if agua is not None:
+            valores_agua = np.asarray(agua, dtype=float)[base]
+            valores_agua = valores_agua[np.isfinite(valores_agua)]
+            if valores_agua.size:
+                agua_fraccion_media = float(np.mean(valores_agua))
+        algoritmos_usados = algoritmos_desde_flag(
+            flag_combinado[datos["RECOMENDADO"]["recomendado"]]
+            if flag_combinado is not None
+            else np.array([], dtype=int)
+        )
+
+        def comparar(a: str, b: str, solo_limpios: bool) -> dict | None:
             A, B = datos[a], datos[b]
             mascara = (
-                (A["limpio"] & B["limpio"])
-                if solo_limpio
+                (A["recomendado"] & B["recomendado"])
+                if solo_limpios
                 else (A["valido"] & B["valido"])
             )
             if int(mascara.sum()) < 2:
@@ -199,13 +300,25 @@ def _comparar(
                 "validos": comparar(a, b, False),
                 "limpios": comparar(a, b, True),
             }
-            print(f"{a}-{b}: validos {pares[clave]['validos']} · limpios {pares[clave]['limpios']}")
+            print(
+                f"{a}-{b}: validos {pares[clave]['validos']} · "
+                f"limpios {pares[clave]['limpios']}"
+            )
+
+        # Estiramiento comun: el mismo rango para los cuatro paneles.
+        partes = [
+            info["humedad"][info["valido"]]
+            for info in datos.values()
+            if info["humedad"][info["valido"]].size
+        ]
+        if partes:
+            vmin, vmax = estirar(np.concatenate(partes))
+        else:
+            vmin, vmax = 0.0, 1.0
 
         mpp_x = 200.0
         try:
-            mpp_x = abs(
-                float(rejilla["algorithmCandidates/DSG/xCoordinateSpacing"][()])
-            )
+            mpp_x = abs(float(rejilla["xCoordinateSpacing"][()]))
         except (KeyError, TypeError, ValueError):
             pass
         try:
@@ -214,39 +327,47 @@ def _comparar(
             epsg = 6933
         fecha = _fecha(escena.stem)
 
-        dsg_pmi = pares["dsg_pmi"]["limpios"] or pares["dsg_pmi"]["validos"] or {}
+        rec_info = datos["RECOMENDADO"]
+        dsg_pmi = (
+            pares["dsg_pmi"]["limpios"]
+            or pares["dsg_pmi"]["validos"]
+            or {}
+        )
+        recomendacion = (
+            "La capa recomendada del producto (bit 0 del flag combinado en 0) "
+            f"cubre {rec_info['calidad_pct']:.1f}% de las celdas de la caja. "
+            "El resto esta marcado por vegetacion densa "
+            f"(VWC > 5 kg/m2, surfaceQualityFlag bit 8) en "
+            f"{vegetacion_densa_pct:.1f}% o por falta de retrieval en "
+            f"{sin_retrieval_pct:.1f}%. "
+        )
         if dsg_pmi:
-            recomendacion = (
-                "PMI con quality flag 0 es la capa recomendada para esta caja. "
+            recomendacion += (
                 f"DSG-PMI: bias {dsg_pmi['bias']:+.3f} m3/m3, RMSE "
                 f"{dsg_pmi['rmse']:.3f}, correlacion {dsg_pmi['corr']:.2f}. "
-                "Las capas no coinciden pixel a pixel y TSR no trae pixeles con "
-                "quality flag 0 en esta escena. El producto es PROVISIONAL y no "
-                "hay verdad de campo: es una validacion interna, no una "
-                "calibracion absoluta."
             )
-        else:
-            recomendacion = (
-                "No hay suficientes pixeles para comparar DSG contra PMI en esta "
-                "caja. El producto es PROVISIONAL: revisar cobertura y calidad "
-                "antes de usarlo."
-            )
+        recomendacion += (
+            "El producto es PROVISIONAL y no hay verdad de campo: es una "
+            "validacion interna, no una calibracion absoluta. SME2 no resuelve "
+            "cauces (200 m/px y el agua permanente se excluye); para rios usar "
+            "GCOV (producto agua)."
+        )
         print(f"recomendacion: {recomendacion}")
 
         cmap = plt.get_cmap("YlGnBu").copy()
         cmap.set_bad(FONDO)
-        ancho_panel = max(600, ancho_px // 3)
-        alto_panel = max(420, int(ancho_panel * (r1 - r0) / max(1, c1 - c0)))
+        ancho_panel = max(480, ancho_px // 4)
+        alto_panel = max(360, int(ancho_panel * (r1 - r0) / max(1, c1 - c0)))
         fig, ejes = plt.subplots(
             1,
-            3,
+            4,
             figsize=(ancho_px / 100.0, alto_panel / 100.0),
             dpi=100,
         )
         fig.patch.set_facecolor(FONDO)
         mapa = None
-        for ax, algoritmo in zip(ejes, ALGORITMOS):
-            info = datos[algoritmo]
+        for ax, nombre in zip(ejes, CAPAS):
+            info = datos[nombre]
             plot = np.ma.masked_where(~info["valido"], info["humedad"])
             mapa = ax.pcolormesh(
                 lon_c,
@@ -254,8 +375,8 @@ def _comparar(
                 plot,
                 shading="auto",
                 cmap=cmap,
-                vmin=0.0,
-                vmax=0.6,
+                vmin=vmin,
+                vmax=vmax,
             )
             _borde(ax, geojson)
             ax.set_xlim(float(lon_c.min()), float(lon_c.max()))
@@ -266,21 +387,24 @@ def _comparar(
             ax.tick_params(colors=TENUE, labelsize=8)
             for borde_ax in ax.spines.values():
                 borde_ax.set_color(FILETE)
+            mediana = info["mediana"]
+            mediana_txt = "sin dato" if mediana is None else f"{mediana:.3f}"
+            etiqueta = "recomendado" if nombre == "RECOMENDADO" else "limpio"
             ax.set_title(
-                f"{algoritmo} · mediana {info['mediana']:.3f} · "
-                f"{info['limpio_pct']:.0f}% limpio",
+                f"{nombre} · mediana {mediana_txt} · "
+                f"{info['calidad_pct']:.0f}% {etiqueta}",
                 color=TINTA,
-                fontsize=11,
+                fontsize=10.5,
                 loc="left",
             )
         if mapa is not None:
-            cax = fig.add_axes([0.915, 0.12, 0.012, 0.72])
+            cax = fig.add_axes([0.925, 0.12, 0.01, 0.7])
             barra = fig.colorbar(mapa, cax=cax)
-            barra.set_label("m³/m³", color=TENUE, fontsize=9)
+            barra.set_label("m³/m³ (p2–p98 común)", color=TENUE, fontsize=9)
             barra.ax.tick_params(colors=TENUE, labelsize=8)
             barra.outline.set_edgecolor(FILETE)
         fig.suptitle(
-            f"NISAR SME2 · comparacion de algoritmos · {fecha or escena.stem[:24]}",
+            f"NISAR SME2 · comparacion de capas · {fecha or escena.stem[:24]}",
             color=TINTA,
             fontsize=13,
             x=0.01,
@@ -289,21 +413,40 @@ def _comparar(
         fig.text(
             0.01,
             0.005,
-            f"DSG {datos['DSG']['mediana']:.3f} · PMI {datos['PMI']['mediana']:.3f} "
-            f"· TSR {datos['TSR']['mediana']:.3f} m3/m3 · "
-            f"{mpp_x:.0f} m/px · EPSG:{epsg} · PROVISIONAL",
+            f"RECOMENDADO {datos['RECOMENDADO']['mediana'] or 0:.3f} · "
+            f"DSG {datos['DSG']['mediana'] or 0:.3f} · "
+            f"PMI {datos['PMI']['mediana'] or 0:.3f} · "
+            f"TSR {datos['TSR']['mediana'] or 0:.3f} m3/m3 · "
+            f"{mpp_x:.0f} m/px · EPSG:{epsg} · rango p2-p98 "
+            f"{vmin:.3f}-{vmax:.3f} · PROVISIONAL · validación interna, "
+            "no calibración absoluta",
             color=TENUE,
             fontsize=8,
         )
         print("dibujando comparacion")
         fig.subplots_adjust(
-            left=0.035, right=0.9, top=0.88, bottom=0.09, wspace=0.16
+            left=0.03, right=0.91, top=0.86, bottom=0.09, wspace=0.13
         )
         salida.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(salida, facecolor=FONDO, bbox_inches="tight")
         plt.close(fig)
 
     ancho, alto = Image.open(salida).size
+
+    def _info_json(nombre: str, info: dict) -> dict[str, object]:
+        salida: dict[str, object] = {}
+        for clave, valor in info.items():
+            if clave in ("humedad", "valido", "recomendado"):
+                continue
+            if clave == "calidad_pct":
+                clave = (
+                    "recomendado_pct"
+                    if nombre == "RECOMENDADO"
+                    else "limpio_pct"
+                )
+            salida[clave] = _ronda(valor) if isinstance(valor, float) else valor
+        return salida
+
     flat: dict[str, object] = {
         "producto": "sme2",
         "modo": "comparar",
@@ -314,22 +457,31 @@ def _comparar(
         "px": [int(ancho), int(alto)],
         "epsg": epsg,
         "mpp": round(mpp_x, 1),
+        "rango": [_ronda(vmin), _ronda(vmax)],
+        "celdas_caja": celdas_caja,
+        "base_pct": "celdas_caja",
+        "madurez": "PROVISIONAL",
+        "nota": "validación interna, no calibración absoluta",
         "algoritmos": {
-            algoritmo: {
-                clave: (round(valor, 4) if isinstance(valor, float) else valor)
-                for clave, valor in info.items()
-                if clave not in ("humedad", "valido", "limpio")
-            }
-            for algoritmo, info in datos.items()
+            nombre: _info_json(nombre, info)
+            for nombre, info in datos.items()
         },
         "comparaciones": pares,
         "recomendacion": recomendacion,
-        "dsg_mediana": round(datos["DSG"]["mediana"], 4),
-        "pmi_mediana": round(datos["PMI"]["mediana"], 4),
-        "tsr_mediana": round(datos["TSR"]["mediana"], 4),
-        "dsg_limpio_pct": round(datos["DSG"]["limpio_pct"], 1),
-        "pmi_limpio_pct": round(datos["PMI"]["limpio_pct"], 1),
-        "tsr_limpio_pct": round(datos["TSR"]["limpio_pct"], 1),
+        "recomendado_mediana": _ronda(datos["RECOMENDADO"]["mediana"]),
+        "recomendado_p10": _ronda(datos["RECOMENDADO"]["p10"]),
+        "recomendado_p90": _ronda(datos["RECOMENDADO"]["p90"]),
+        "recomendado_pct": _ronda(datos["RECOMENDADO"]["calidad_pct"], 1),
+        "vegetacion_densa_pct": round(vegetacion_densa_pct, 1),
+        "sin_retrieval_pct": round(sin_retrieval_pct, 2),
+        "agua_fraccion_media": round(agua_fraccion_media, 4),
+        "algoritmos_usados": algoritmos_usados,
+        "dsg_mediana": _ronda(datos["DSG"]["mediana"]),
+        "pmi_mediana": _ronda(datos["PMI"]["mediana"]),
+        "tsr_mediana": _ronda(datos["TSR"]["mediana"]),
+        "dsg_limpio_pct": _ronda(datos["DSG"]["calidad_pct"], 1),
+        "pmi_limpio_pct": _ronda(datos["PMI"]["calidad_pct"], 1),
+        "tsr_limpio_pct": _ronda(datos["TSR"]["calidad_pct"], 1),
     }
     if dsg_pmi:
         flat.update(

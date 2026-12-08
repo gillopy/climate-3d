@@ -485,6 +485,32 @@ class VisorNisar(unittest.TestCase):
         )
         self.assertIn("--hh-max", plan.pasos[1].args)
 
+    def test_receta_agua_acepta_auto_y_no_convierte_vacio_en_cero(self):
+        base = {
+            "producto": "agua",
+            "granulo": GRANULO,
+            "url": (
+                "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/"
+                f"NISAR_L2_GCOV_V1/{GRANULO}/{GRANULO}.h5"
+            ),
+            "coleccion": "NISAR_L2_GCOV_V1",
+            "bbox": "-55.6,-24.5,-55.2,-23.9",
+            "px": 1400,
+            "hv_max": -25,
+        }
+        with tempfile.TemporaryDirectory() as carpeta:
+            auto = planear("nisar_render", {**base, "hh_max": "auto"}, Path(carpeta))
+            vacio = planear("nisar_render", {**base, "hh_max": ""}, Path(carpeta))
+            cero = planear("nisar_render", {**base, "hh_max": 0}, Path(carpeta))
+
+        args_auto = auto.pasos[1].args
+        self.assertEqual(args_auto[args_auto.index("--hh-max") + 1], "auto")
+        # Vacio no puede viajar como 0 dB: vuelve al default de siempre.
+        args_vacio = vacio.pasos[1].args
+        self.assertEqual(args_vacio[args_vacio.index("--hh-max") + 1], "-20")
+        args_cero = cero.pasos[1].args
+        self.assertEqual(args_cero[args_cero.index("--hh-max") + 1], "0")
+
     def test_receta_incendio_con_dos_fechas_y_firms(self):
         with tempfile.TemporaryDirectory() as carpeta:
             with patch.object(rutas, "raiz_nisar", return_value=Path(carpeta)):
@@ -695,11 +721,10 @@ class VisorNisar(unittest.TestCase):
         args_con = con.pasos[-1].args
         self.assertIn("--detector", args_con)
         self.assertEqual(args_con[args_con.index("--detector") + 1], "ndvi")
-        # Empareje del regimen sub-hectarea (Mbaracayu): mono-mirada para que
-        # el multilook de 50 m no diluya parches <1 ha, y MMU 0,1 ha para no
-        # descartar el parche mas chico del corrobora radar.
-        self.assertIn("--ml", args_con)
-        self.assertEqual(args_con[args_con.index("--ml") + 1], "1")
+        # El detector ndvi NO puede tocar el multilook: el NDVI se compone sobre
+        # la grilla de analisis y forzar `--ml 1` hacia que el mismo par diera
+        # 26,65 % o 34,0 % de perdida segun el detector elegido.
+        self.assertNotIn("--ml", args_con)
         self.assertEqual(args_con[args_con.index("--mmu-ha") + 1], "0.1")
         # El detector ndvi vive de los compuestos opticos: el plan los exige.
         self.assertIn("--verificar-s2", args_con)
@@ -715,6 +740,31 @@ class VisorNisar(unittest.TestCase):
         args_raro = raro.pasos[-1].args
         self.assertNotIn("--detector", args_raro)
         self.assertNotIn("--ml", args_raro)
+
+    def test_receta_cambio_exige_el_mismo_crid_por_defecto(self):
+        base = {
+            "producto": "cambio",
+            "granulo": GRANULO,
+            "url": f"https://nisar.asf.earthdatacloud.nasa.gov/NISAR/{GRANULO}.h5",
+            "coleccion": "NISAR_L2_GCOV_V1",
+            "antes_granulo": "NISAR_L2_PR_GCOV_033_082_D_101_2005_DHDH_A_20261017T214920_20261017T214955_P05023_N_F_J_001",
+            "antes_url": "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/NISAR_L2_GCOV_V1/ANTES/ANTES.h5",
+            "antes_coleccion": "NISAR_L2_GCOV_V1",
+            "bbox": "-55.6,-24.5,-55.2,-23.9",
+            "px": 1600,
+            "modo_cambio": "comparar",
+        }
+        with tempfile.TemporaryDirectory() as carpeta:
+            with patch.object(rutas, "raiz_nisar", return_value=Path(carpeta)):
+                por_defecto = planear("nisar_render", base, Path(carpeta))
+                apagado = planear(
+                    "nisar_render", {**base, "exigir_crid": False}, Path(carpeta)
+                )
+
+        # Mezclar P05023 con P05036 mueve las dos polarizaciones ~3,3 dB: sin el
+        # guard el par se lee como perdida de bosque.
+        self.assertIn("--exigir-crid", por_defecto.pasos[-1].args)
+        self.assertNotIn("--exigir-crid", apagado.pasos[-1].args)
 
     def test_receta_cambio_rechaza_la_misma_fecha(self):
         with self.assertRaises(ValueError):
@@ -1235,7 +1285,38 @@ GUNW = (
 class RecetasDeNivel(unittest.TestCase):
     """SME2 y GUNW dejaron de ser "solo búsqueda": renderizan en la misma app."""
 
-    def test_sme2_baja_y_renderiza_humedad(self):
+    def test_sme2_baja_y_renderiza_la_capa_recomendada_por_defecto(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            plan = planear(
+                "nisar_render",
+                {
+                    "producto": "sme2",
+                    "nivel": "SME2",
+                    "granulo": SME2,
+                    "url": (
+                        "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/"
+                        f"NISAR_L3_SME2_PROVISIONAL_V1/{SME2}/{SME2}.h5"
+                    ),
+                    "coleccion": "NISAR_L3_SME2_PROVISIONAL_V1",
+                    "bbox": "-58.2,-26.5,-54.9,-23.6",
+                    "px": 2400,
+                },
+                Path(carpeta),
+            )
+
+        self.assertEqual(
+            [paso.script for paso in plan.pasos],
+            ["descargar/nisar.py", "prototipos/nisar_sme2.py"],
+        )
+        args = plan.pasos[1].args
+        self.assertEqual(args[args.index("--algoritmo") + 1], "RECOMENDADO")
+        self.assertNotIn("--solo-calidad", args)
+        self.assertTrue(
+            args[args.index("--out") + 1].endswith("nisar_sme2_recomendado_2400.png")
+        )
+        self.assertTrue(args[args.index("--geojson") + 1].endswith("paraguay_gadm.json"))
+
+    def test_sme2_con_algoritmo_pmi_conserva_la_capa_de_candidato(self):
         with tempfile.TemporaryDirectory() as carpeta:
             plan = planear(
                 "nisar_render",
@@ -1264,7 +1345,6 @@ class RecetasDeNivel(unittest.TestCase):
         self.assertEqual(args[args.index("--algoritmo") + 1], "PMI")
         self.assertIn("--solo-calidad", args)
         self.assertTrue(args[args.index("--out") + 1].endswith("nisar_sme2_pmi_2400.png"))
-        self.assertTrue(args[args.index("--geojson") + 1].endswith("paraguay_gadm.json"))
 
     def test_sme2_exige_una_escena_sme2(self):
         with self.assertRaises(ValueError) as contexto:

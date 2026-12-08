@@ -26,6 +26,25 @@ sys.path.insert(0, str(RAIZ / "comun"))
 import nisar  # noqa: E402
 
 
+def recortar_rvi(valores):
+    """Recorta el RVI a ``[0, 1]`` y devuelve el porcentaje recortado.
+
+    Sólo se tocan los valores finitos; los NaN/inf quedan como estaban para que
+    el enmascarado del PNG no los vuelva válidos. El porcentaje se calcula sobre
+    los píxeles finitos.
+    """
+    valores = np.asarray(valores, dtype=float)
+    finitos = np.isfinite(valores)
+    total = int(finitos.sum())
+    if total == 0:
+        return valores.copy(), 0.0
+    recortados = valores.copy()
+    recortados[finitos] = np.clip(valores[finitos], 0.0, 1.0)
+    cambiados = int(np.count_nonzero(recortados[finitos] != valores[finitos]))
+    pct = 100.0 * cambiados / total
+    return recortados, float(pct)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--h5", required=True, help="escena NISAR GCOV (.h5)")
@@ -64,6 +83,7 @@ def main() -> int:
         hh_suave = nisar.multilook(hh, ventana)
         hv_suave = nisar.multilook(hv, ventana)
         valores = nisar.rvi(hh_suave, hv_suave)
+        valores, recortados_pct = recortar_rvi(valores)
         validos = valores[np.isfinite(valores)]
         if validos.size == 0:
             raise SystemExit("La caja no tiene pixeles validos para RVI.")
@@ -83,6 +103,11 @@ def main() -> int:
             f"{area_ha:.0f} ha · {mpp:.0f} m/px · EPSG:{rec_hh.epsg}",
             f"{resolucion} · claro = más RVI · oscuro = menos",
         ]
+        if recortados_pct > 0.1:
+            # _pie dibuja como máximo tres líneas: la advertencia ocupa la leyenda.
+            lineas[2] = (
+                f"{resolucion} · RVI recortado a [0,1] en {recortados_pct:.2f}%"
+            )
         ancho, alto = nisar.guardar(
             rgb,
             salida,
@@ -113,6 +138,7 @@ def main() -> int:
             "rvi_p50": round(p50, 4),
             "rvi_p90": round(p90, 4),
             "rvi_rango": [round(vmin, 4), round(vmax, 4)],
+            "recortados_pct": round(recortados_pct, 2),
             "area_ha": round(area_ha, 1),
             "pixeles": int(validos.size),
         }

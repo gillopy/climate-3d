@@ -96,6 +96,23 @@ def nivel_evidencia(optico_confirmado: bool, persistente: bool) -> tuple[str, st
     return "radar_candidate", "single radar pair; no persistence or optical support"
 
 
+def aviso_crid(antes: str, despues: str) -> str | None:
+    """Motivo de un par con CRID mixto, o None si no hay que avisar.
+
+    El CRID es la version de procesamiento del granulo. Reprocesar mueve la
+    calibracion radiometrica parejo en las dos polarizaciones (~3,3 dB entre
+    P05023 y P05036) y el salto se lee como un cambio de terreno. Sin alguna de
+    las dos versiones no se puede afirmar que el par las mezcle, asi que no se
+    avisa.
+    """
+    if not antes or not despues or antes == despues:
+        return None
+    return (
+        f"CRID mixto: antes {antes} vs despues {despues}; "
+        "el salto puede ser de reprocesamiento, no del terreno"
+    )
+
+
 def _guardar_panel(
     ruta: Path,
     rgb: np.ndarray,
@@ -1028,6 +1045,14 @@ def main() -> int:
         action="store_true",
         help="corta si las dos escenas vienen de madureces distintas",
     )
+    ap.add_argument(
+        "--exigir-crid",
+        action="store_true",
+        help=(
+            "corta si las dos escenas vienen de versiones de procesamiento "
+            "(CRID) distintas"
+        ),
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument(
         "--color-out",
@@ -1095,6 +1120,29 @@ def main() -> int:
                 print(
                     f"error: {aviso}. Desactiva el check «Exigir la misma madurez» "
                     "o elegi dos fechas de la misma coleccion."
+                )
+                raise SystemExit(1)
+            print(f"aviso: {aviso}")
+
+        # CRID (version de procesamiento): mezclar P05023 con P05036 mueve la
+        # calibracion parejo en HH y HV y se ve igual que un cambio de terreno.
+        # Se informa siempre y, con --exigir-crid, se corta antes de fabricar
+        # una falsa perdida.
+        crid_meta = {
+            "antes": antes.crid,
+            "despues": despues.crid,
+            # Mismo criterio que la guarda: una escena sin sufijo no es "mixta",
+            # es desconocida. Si no, el JSON diria mixto y la consola no avisaria.
+            "mixto": aviso_crid(antes.crid, despues.crid) is not None,
+        }
+        aviso = aviso_crid(antes.crid, despues.crid)
+        if aviso:
+            if args.exigir_crid:
+                # El runner del visor solo muestra stdout: sin este print el job
+                # muere con "codigo 1" y sin motivo visible.
+                print(
+                    f"error: {aviso}. Desactiva el check «Exigir el mismo CRID» "
+                    "o elegi dos fechas de la misma version de procesamiento."
                 )
                 raise SystemExit(1)
             print(f"aviso: {aviso}")
@@ -1278,6 +1326,7 @@ def main() -> int:
             "disponible": False,
             "fuente": None,
             "proveedor_solicitado": args.optico,
+            "ventana_dias": int(args.dias),
             "motivo": "",
             "dndvi_umbral": float(args.dndvi),
             "items_pre": [],
@@ -1285,6 +1334,14 @@ def main() -> int:
             # Se enciende si el "despues" cayo a otro proveedor que el "antes".
             "proveedor_mixto": False,
         }
+        # S4: la ventana por defecto de +-15 dias no alcanza la revisita de 16
+        # dias de Landsat y se pierde una pasada. Para landsat/hls/auto la
+        # ventana minima es +-30 dias; Sentinel-2 conserva el pedido. La usada
+        # se informa en el JSON (`optico.ventana_dias`).
+        if args.optico in ("landsat", "hls", "auto"):
+            optico_meta["ventana_dias"] = max(int(args.dias), 30)
+        ventana_dias = int(optico_meta["ventana_dias"])
+
         modulo_grilla = hls if hls.DISPONIBLE else sentinel2
         transform, crs = modulo_grilla.grilla(xs, ys, rec_antes.epsg)
 
@@ -1326,7 +1383,7 @@ def main() -> int:
             clave = (
                 nombre,
                 fecha.isoformat(),
-                int(args.dias),
+                ventana_dias,
                 float(args.nubes),
                 int(maximo),
                 orden or "",
@@ -1336,7 +1393,7 @@ def main() -> int:
                 _busquedas[clave] = modulo.buscar_items(
                     (oeste, sur, este, norte),
                     fecha,
-                    int(args.dias),
+                    ventana_dias,
                     float(args.nubes),
                     int(maximo),
                     **kwargs,
@@ -2259,6 +2316,7 @@ def main() -> int:
             "modo": args.modo,
             "indice": "dHV",
             "madurez": madurez_meta,
+            "crid": crid_meta,
             "calidad": {
                 "looks_min": looks_min,
                 "looks_mediana_antes": round(float(rec_antes.looks_mediana), 2),
@@ -2268,6 +2326,7 @@ def main() -> int:
             "umbral_db": umbral,
             "hv_min_db": float(args.hv_min),
             "multilook": ml,
+            "grilla_analisis_m": round(ml * mpp, 1),
             "normalizado": not args.sin_normalizar,
             "offset_db": round(offset_db, 2),
             "baseline": {

@@ -248,6 +248,7 @@ export function NisarView() {
   // hectáreas. Sólo se ofrece si el backend ve una fuente configurada.
   const [agua, setAgua] = useState(false);
   const [exigirMadurez, setExigirMadurez] = useState(false);
+  const [exigirCrid, setExigirCrid] = useState(true);
   const [persistencia, setPersistencia] = useState("0");
   const [baseline, setBaseline] = useState("0");
   const [covMax, setCovMax] = useState("0.4");
@@ -262,7 +263,7 @@ export function NisarView() {
   const [firms, setFirms] = useState(true);
   const [dias, setDias] = useState("15");
   const [nubes, setNubes] = useState("40");
-  const [algoritmoSme2, setAlgoritmoSme2] = useState("PMI");
+  const [algoritmoSme2, setAlgoritmoSme2] = useState("RECOMENDADO");
   const [soloCalidadSme2, setSoloCalidadSme2] = useState(false);
   const [jobNuevo, setJobNuevo] = useState<string | null>(null);
   const [copiado, setCopiado] = useState(false);
@@ -1042,13 +1043,22 @@ export function NisarView() {
         // Calidad y agua: la madurez mixta se puede cortar, y el agua
         // permanente se descuenta sólo si el backend tiene hidrografía.
         if (exigirMadurez) params.exigir_madurez = true;
+        // El default del backend es "exigir"; el visor manda el valor explícito
+        // para que destildarlo se respete.
+        params.exigir_crid = exigirCrid;
         if (agua) params.agua = true;
       } else {
         params.firms = firms;
       }
     } else if (producto === "agua") {
-      params.hh_max = Number(hhMax);
-      params.hv_max = Number(hvMax);
+      // Un campo vacio NO puede viajar como 0: `Number("")` es 0 y 0 dB no es un
+      // umbral de agua (dejaba la mascara en "todo lo que tenga HV bajo"). Si el
+      // campo queda vacio o invalido no se manda nada y el script usa su default.
+      const hh = hhMax.trim().toLowerCase();
+      if (hh === "auto") params.hh_max = "auto";
+      else if (hh !== "" && Number.isFinite(Number(hh))) params.hh_max = Number(hh);
+      const hv = hvMax.trim();
+      if (hv !== "" && Number.isFinite(Number(hv))) params.hv_max = Number(hv);
     } else if (producto === "fusion") {
       params.dias = Number(dias);
       params.nubes = Number(nubes);
@@ -1916,24 +1926,21 @@ export function NisarView() {
                         {producto === "agua" ? (
                           <>
                             <label>
-                              HH máx. (dB)
+                              HH máx. (dB o «auto»)
                               <input
-                                type="number"
-                                min="-40"
-                                max="0"
-                                step="0.5"
+                                type="text"
                                 value={hhMax}
+                                placeholder="-20"
+                                title="Dejalo vacío para el default (-20 dB) o escribí «auto» para que el umbral salga del percentil de la escena."
                                 onChange={(evento) => setHhMax(evento.target.value)}
                               />
                             </label>
                             <label>
                               HV máx. (dB)
                               <input
-                                type="number"
-                                min="-40"
-                                max="0"
-                                step="0.5"
+                                type="text"
                                 value={hvMax}
+                                placeholder="-25"
                                 onChange={(evento) => setHvMax(evento.target.value)}
                               />
                             </label>
@@ -2150,6 +2157,27 @@ export function NisarView() {
                                   {catalogo?.agua_fuente
                                     ? `hidrografía ${catalogo.agua_fuente}`
                                     : "falta la hidrografía: corré descargar/agua.py"}
+                                </span>
+                              </span>
+                            </label>
+                            <label className="nisar__ancho nisar__check-item">
+                              <input
+                                type="checkbox"
+                                checked={exigirCrid}
+                                onChange={(evento) =>
+                                  setExigirCrid(evento.target.checked)
+                                }
+                              />
+                              <span className="nisar__check-txt">
+                                <span className="nisar__check-lbl">
+                                  Exigir el mismo CRID
+                                </span>
+                                <span
+                                  className="nisar__check-help"
+                                  title="Corta el par si las dos fechas vienen de versiones de procesamiento distintas (P05023 vs P05036): el corrimiento radiométrico se ve igual que una pérdida de bosque."
+                                >
+                                  Corta el par si mezcla versiones de
+                                  procesamiento (P05023 / P05036)
                                 </span>
                               </span>
                             </label>
@@ -2462,7 +2490,8 @@ export function NisarView() {
                           value={algoritmoSme2}
                           onChange={(evento) => setAlgoritmoSme2(evento.target.value)}
                         >
-                          <option value="PMI">PMI - modelo físico (recomendado)</option>
+                          <option value="RECOMENDADO">Recomendado - capa del producto (por defecto)</option>
+                          <option value="PMI">PMI - inversión de modelo físico</option>
                           <option value="DSG">DSG - desagregación</option>
                           <option value="TSR">TSR - serie temporal</option>
                           <option value="COMPARAR">Comparar (validación)</option>
@@ -2478,7 +2507,7 @@ export function NisarView() {
                           }
                         >
                           <option value="no">Todos los píxeles válidos</option>
-                          <option value="si">Solo quality flag = 0</option>
+                          <option value="si">Sólo píxeles recomendados (flag bit 0 = 0)</option>
                         </select>
                       </label>
                       <label>
@@ -2495,6 +2524,10 @@ export function NisarView() {
                   <p className="nisar__estado">
                     SME2 se publica cada ~12 días y no reemplaza al GCOV: es
                     humedad del suelo, no cambio de cobertura.
+                  </p>
+                  <p className="nisar__estado">
+                    200 m/px no resuelve ríos y el agua permanente se excluye; para
+                    cauces usar el producto Agua (GCOV).
                   </p>
                   {algoritmoSme2 === "COMPARAR" ? (
                     <p className="nisar__estado">

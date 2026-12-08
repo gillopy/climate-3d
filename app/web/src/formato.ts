@@ -56,11 +56,26 @@ export function resumenStats(meta: Record<string, unknown>): StatsRow[] {
   );
   agregar("Área", "area_ha", ha);
   agregar("Bosque", "bosque_ha", ha);
-  agregar("Pérdida (área)", "perdida_ha", ha);
-  agregar("Pérdida candidata", "perdida_candidata_ha", ha);
+  // El producto se declara "radar_candidate" cuando el par no tiene confirmacion
+  // optica ni persistencia. Mostrar eso como "Perdida" a secas es lo que hacia
+  // que un corrimiento de reprocesamiento se leyera como deforestacion.
+  const nivelEvidencia = String(_get(meta, "evidencia.nivel") ?? "");
+  const candidato = nivelEvidencia !== "" && nivelEvidencia !== "verificado";
+  agregar(candidato ? "Pérdida candidata (área)" : "Pérdida (área)", "perdida_ha", ha);
+  // `perdida_candidata_ha` es la pérdida que vio el óptico antes de que el radar
+  // la corroborara: no es la misma métrica que la de arriba.
+  agregar("Pérdida óptica (candidata)", "perdida_candidata_ha", ha);
   agregar("Pérdida radar", "perdida_radar_ha", ha);
-  agregar("Pérdida (%)", "perdida_pct", pct);
-  agregar("Pérdida del bosque", "perdida_bosque_pct", pct);
+  agregar(candidato ? "Pérdida candidata (%)" : "Pérdida (%)", "perdida_pct", pct);
+  agregar(
+    candidato ? "Pérdida candidata del bosque" : "Pérdida del bosque",
+    "perdida_bosque_pct",
+    pct,
+  );
+  agregar("Evidencia", "evidencia.explicacion", texto);
+  agregar("CRID", "crid.mixto", (valor) =>
+    valor ? "distinto entre fechas" : "igual en las dos fechas",
+  );
   agregar("Ganancia", "ganancia_ha", ha);
   agregar("Cicatriz (área)", "cicatriz_ha", ha);
   agregar("Cicatriz (%)", "cicatriz_pct", pct);

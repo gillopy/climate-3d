@@ -121,6 +121,23 @@ def madurez(coleccion: str | Path) -> str:
     return "DESCONOCIDA"
 
 
+#: Version de procesamiento (CRID) en el nombre del granulo: `_P05036_`.
+_PATRON_CRID = re.compile(r"_P(\d{5})_")
+
+
+def crid(nombre: str | Path) -> str:
+    """Version de procesamiento del granulo: ``..._P05036_...`` -> ``P05036``.
+
+    Mezclar CRID en un par o serie cambia la calibracion radiometrica: el par
+    P05023 -> P05036 viene ~3,3 dB mas oscuro en HH y HV, parejo en toda la
+    caja, y se ve igual que un cambio de terreno. Un umbral fijo de perdida
+    terminaria midiendo el reprocesamiento, por eso el producto lo mide y lo
+    informa. Sin el sufijo devuelve cadena vacia, nunca una version inventada.
+    """
+    encontrado = _PATRON_CRID.search(Path(str(nombre)).stem)
+    return f"P{encontrado.group(1)}" if encontrado else ""
+
+
 #: Bits de "enfocado" de `inputDataExceptionMask`, por polarización.
 BITS_FOCO = {
     "HH": 256,
@@ -336,6 +353,11 @@ class Escena:
     def madurez(self) -> str:
         """Madurez de la coleccion (BETA / PROVISIONAL / VALIDATED)."""
         return madurez(self.ruta.parent.name)
+
+    @property
+    def crid(self) -> str:
+        """Version de procesamiento (CRID) del granulo abierto."""
+        return crid(self.ruta.stem)
 
     def __enter__(self) -> "Escena":
         return self
