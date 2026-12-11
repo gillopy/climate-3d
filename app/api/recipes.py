@@ -94,6 +94,8 @@ class Plan:
 
     pasos: list[Step] = field(default_factory=list)
     descarga: Step | None = None
+    #: Líneas informativas para el log del job (p. ej. hasta qué slot publicó GIBS).
+    notas: list[str] = field(default_factory=list)
 
 
 def _a_fecha(valor: Any, por_defecto: date) -> date:
@@ -2163,10 +2165,19 @@ def _geocolor(params: dict[str, Any], work: Path) -> Plan:
     lon_sub = _LON_SUBSAT.get(sat.upper(), -75.2)
 
     cenital = _slot_cenital(inicio, lon_sub)
+    notas: list[str] = []
     if n_ultimos:
         # "Últimos datos": se resuelve contra GIBS, que es quien publica GeoColor.
         slots = _ultimos_geocolor(sat, n_ultimos)
         desde, n, paso = slots[0], len(slots), _PASO_SLOT
+        # Que el log diga hasta dónde publicó la fuente: es la respuesta a
+        # "¿por qué GeoColor va atrás?" sin tener que leer el código.
+        ultimo = slots[-1]
+        ahora = datetime.now(timezone.utc).replace(tzinfo=None)
+        atraso = max(0, round((ahora - ultimo).total_seconds() / 60))
+        notas.append(
+            f"GeoColor: último slot {ultimo:%Y-%m-%d %H:%M} UTC "
+            f"(~{atraso} min de atraso)")
     elif _snapshot(params):
         # Snapshot: el cuadro exacto que eligió el usuario (hora y minuto UTC).
         desde, n, paso = _slot_snapshot(
@@ -2241,7 +2252,7 @@ def _geocolor(params: dict[str, Any], work: Path) -> Plan:
         params, desde, desde + timedelta(minutes=paso * n), work, mundo=False,
         caja=None if py else [lon_sub - 90.0, -80.0, lon_sub + 90.0, 80.0])
     pasos = [descarga, *([focos] if focos else []), render_step]  # el origen se consulta siempre
-    return Plan(pasos=pasos, descarga=descarga)
+    return Plan(pasos=pasos, descarga=descarga, notas=notas)
 
 
 

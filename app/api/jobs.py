@@ -868,6 +868,8 @@ class JobManager:
             raise RuntimeError("la receta no genero ningun paso")
 
         job.plan = [p.label for p in pasos]
+        for nota in plan.notas:
+            self._log(job, nota)
         self._emitir(job, {"type": "snapshot", "job": job.snapshot().model_dump()})
 
         total_peso = sum(_PESO.get(p.kind, 0.2) for p in pasos)

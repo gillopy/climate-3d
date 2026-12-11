@@ -152,6 +152,9 @@ class UltimoDisponible(unittest.TestCase):
         self.assertEqual(render.args[render.args.index("--n") + 1], "1")
         # Un snapshot nunca arma video, aunque el slot salga de "los últimos".
         self.assertFalse([paso for paso in plan.pasos if paso.kind == "animate"])
+        # El log explica hasta dónde publicó la fuente (por qué va atrás).
+        self.assertTrue(any("2026-11-10 13:20" in nota for nota in plan.notas))
+        self.assertTrue(any("atraso" in nota for nota in plan.notas))
 
 
 class RespaldoDeSnapshot(unittest.TestCase):
