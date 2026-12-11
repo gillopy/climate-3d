@@ -31,7 +31,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 
 from ficha_mapa import (FIRMA, BBox, Ortho, anillos, contorno_union,  # noqa: E402
-                        dibujar)
+                        dibujar, sello_tiempo)
 from PIL import Image  # noqa: E402
 
 GEOJSON = RAIZ / "datos" / "paraguay.json"
@@ -162,7 +162,8 @@ def main(argv=None) -> int:
             cuando = _cuando_de_nombre(archivo.name) or base
         if _aplica(archivo, proyector, args, cuando, pais, departamentos):
             hechos += 1
-            print(f"  ficha: {archivo.name} ({cuando:%Y-%m-%d %H:%M} UTC)")
+            print(f"  ficha: {archivo.name} "
+                  f"({sello_tiempo(cuando, args.diario)})")
 
     por_carpeta: dict[Path, list[Path]] = {}
     for archivo in cuadros:
@@ -174,7 +175,7 @@ def main(argv=None) -> int:
             if _aplica(archivo, proyector, args, cuando, pais, departamentos):
                 hechos += 1
                 print(f"  ficha: {carpeta.name}/{archivo.name} "
-                      f"({cuando:%Y-%m-%d %H:%M} UTC)")
+                      f"({sello_tiempo(cuando, args.diario)})")
 
     print(f"listo: {hechos} captura(s) con ficha")
     return 0

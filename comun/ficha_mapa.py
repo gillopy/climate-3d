@@ -20,7 +20,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -50,6 +50,30 @@ R_TIERRA_KM = 6371.0088
 
 #: Aire entre el borde de la imagen y el filete interior, como fracción del lado.
 MARGEN = 0.014
+
+#: Paraguay es UTC-3 todo el año (sin horario de verano desde 2024). Las capturas
+#: guardan el instante en UTC; la ficha lo muestra en hora local, como los pósteres.
+DESFASE_PARAGUAY = timedelta(hours=-3)
+MESES = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+         "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+def a_local(t: datetime) -> datetime:
+    """Hora de Paraguay (UTC-3) a partir de un instante UTC."""
+    return t + DESFASE_PARAGUAY
+
+
+def sello_tiempo(t: datetime, diario: bool = False) -> str:
+    """Fecha y hora como en los pósteres: `11 DEC 2026 · 02:10 UTC-3`.
+
+    En las capturas diarias el instante es una etiqueta de día, no una hora:
+    se muestra tal cual, porque restarle el desfase correría la fecha.
+    """
+    if diario:
+        return f"{t.day:02d} {MESES[t.month - 1]} {t.year}"
+    local = a_local(t)
+    return (f"{local.day:02d} {MESES[local.month - 1]} {local.year} "
+            f"\u00b7 {local:%H:%M} UTC-3")
 
 
 @lru_cache(maxsize=32)
@@ -341,7 +365,7 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
 
     margen = round(gran * MARGEN)
     trazo = max(1, round(gran * 0.0009))
-    f_titulo = _fuente(round(gran * 0.0135), True)
+    f_titulo = _fuente(round(gran * 0.0135), False)
     f_dato = _fuente(round(gran * 0.0088), False)
     f_firma = _fuente(round(gran * 0.0105), False)
     f_ciudad = _fuente(round(gran * 0.0115), True)
@@ -350,11 +374,13 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
     f_coord = _fuente(round(gran * 0.0078), False)
 
     # ------------------------------------------------------------ título
-    cuando = t.strftime("%Y-%m-%d") if diario else t.strftime("%Y-%m-%d %H:%M")
+    # Mismo bloque que los pósteres de globo: título sin negrita y una sola
+    # línea de hora en hora local (UTC-3), en mayúsculas.
+    cuando = sello_tiempo(t, diario)
     lineas = [(titulo, f_titulo, TINTA)]
     if producto:
         lineas.append((producto.upper(), f_dato, TINTA_DIM))
-    lineas.append((f"{cuando} UTC", f_dato, TINTA_DIM))
+    lineas.append((cuando.upper(), f_dato, TINTA_DIM))
 
     y = margen
     for texto, fuente, color in lineas:

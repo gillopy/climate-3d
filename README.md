@@ -376,7 +376,7 @@ globo, sin rótulos ni barra de color: la captura es la imagen. El contorno naci
 del modo "solo borde" sale de `datos/paraguay_gadm.json` (el mismo de NISAR) y se dibuja
 **negro**; con `--ficha` el contorno y los departamentos salen del **mismo**
 `datos/paraguay.json` (la unión de los polígonos), al **mismo grosor** y con anillos
-continuos, más el título y la hora UTC, el marco, la escala en km, las ocho ciudades
+continuos, más el título y la hora local (UTC-3), el marco, la escala en km, las ocho ciudades
 principales (punto rojo, rótulo amarillo), la flecha del norte, las coordenadas en los bordes
 y la firma (`--firma` o `CLIMATE3D_FIRMA`; por defecto `Graphic by @Gillo97`). El texto va
 sin caja, como en los pósteres. Con `--firms` se superponen los focos de calor. Sin `--ficha`

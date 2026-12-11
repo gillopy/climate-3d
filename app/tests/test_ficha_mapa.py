@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -237,6 +238,23 @@ class Recetas(unittest.TestCase):
             {"paraguay": True, "ficha": True, "borde": False, "margen": 6},
             Path("C:/work"), plan)
         self.assertNotIn("--sin-borde", paso.args)
+
+
+class SelloDeTiempo(unittest.TestCase):
+    """La ficha muestra la hora de Paraguay (UTC-3), como los pósteres."""
+
+    def test_convierte_a_utc_menos_3(self):
+        sello = ficha_mapa.sello_tiempo(datetime(2026, 12, 11, 13, 0))
+        self.assertEqual(sello, "11 DEC 2026 · 10:00 UTC-3")
+
+    def test_la_medianoche_retrocede_el_dia(self):
+        sello = ficha_mapa.sello_tiempo(datetime(2026, 12, 11, 2, 0))
+        self.assertEqual(sello, "10 DEC 2026 · 23:00 UTC-3")
+
+    def test_diario_no_corre_la_fecha(self):
+        """En capturas diarias el instante es una etiqueta de día, no una hora."""
+        sello = ficha_mapa.sello_tiempo(datetime(2026, 12, 10), diario=True)
+        self.assertEqual(sello, "10 DEC 2026")
 
 
 if __name__ == "__main__":

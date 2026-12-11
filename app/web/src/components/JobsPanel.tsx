@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cancelJob, getJob, getJobs, revealJob, subscribeJob } from "../api";
-import { pesoArchivo, resumenStats } from "../formato";
+import {
+  fechaHoraParaguay,
+  horaParaguay,
+  pesoArchivo,
+  resumenStats,
+} from "../formato";
 import type { StatsRow } from "../formato";
 import type { Job, JobSummary } from "../types";
 import { ComparadorBarrido } from "./ComparadorBarrido";
@@ -15,18 +20,6 @@ const ETIQUETA: Record<Job["status"], string> = {
   error: "error",
   cancelled: "cancelado",
 };
-
-function fechaHora(iso: string): string {
-  if (!iso) return "-";
-  const limpia = iso.replace("T", " ");
-  return limpia.length >= 16 ? limpia.slice(0, 16) : limpia;
-}
-
-function horaDe(iso: string): string {
-  if (!iso) return "--:--";
-  const instante = iso.includes("T") ? iso : "";
-  return instante ? instante.slice(11, 19) : iso;
-}
 
 function enMarcha(job: JobSummary | Job | null): boolean {
   return job?.status === "queued" || job?.status === "running";
@@ -269,7 +262,7 @@ export function JobsPanel({ jobInicial }: Props) {
         etiqueta: fechaDeCapa(stats?.fecha_despues, "Después"),
       },
       titulo: `${String(detalle?.params.producto ?? "cambio")} · ${
-        detalle ? fechaHora(detalle.created_at) : "corrida"
+        detalle ? fechaHoraParaguay(detalle.created_at) : "corrida"
       }`,
     });
   }
@@ -329,7 +322,7 @@ export function JobsPanel({ jobInicial }: Props) {
                         {ETIQUETA[corrida.status]}
                       </span>
                       <span className="trabajos__hora">
-                        {fechaHora(corrida.created_at)}
+                        {fechaHoraParaguay(corrida.created_at)}
                       </span>
                     </span>
                     <span className="trabajos__fila-stage">
@@ -354,7 +347,7 @@ export function JobsPanel({ jobInicial }: Props) {
                     {ETIQUETA[detalle.status]} · {Math.round(detalle.progress * 100)} %
                   </h3>
                   <p className="trabajos__detalle-sub">
-                    {detalle.product_name} · {fechaHora(detalle.created_at)}
+                    {detalle.product_name} · {fechaHoraParaguay(detalle.created_at)}
                   </p>
                 </div>
                 <div className="trabajos__acciones">
@@ -509,7 +502,7 @@ export function JobsPanel({ jobInicial }: Props) {
                         key={`${linea.at}-${indice}`}
                         className={`trabajos__log trabajos__log--${linea.level}`}
                       >
-                        <time>{horaDe(linea.at)}</time>
+                        <time>{horaParaguay(linea.at)}</time>
                         <span>{linea.text}</span>
                       </li>
                     ))}

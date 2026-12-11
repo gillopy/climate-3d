@@ -1206,7 +1206,7 @@ PRODUCTS: list[Product] = [
                 kind="toggle",
                 default=False,
                 help="título, marco, escala, ciudades, norte, coordenadas y firma",
-                tooltip="Agrega el vestuario de carta: título y hora UTC, marco, "
+                tooltip="Agrega el vestuario de carta: título y hora local, marco, "
                         "barra de escala, las ciudades principales, la flecha del "
                         "norte, coordenadas en los bordes y la firma. Apagada, la "
                         "captura sale limpia.",
@@ -1561,7 +1561,7 @@ def _con_paraguay(producto: Product) -> Product:
             default=False,
             help="título, marco, escala, ciudades, norte, coordenadas y firma",
             tooltip="Agrega el vestuario de carta sobre la captura de Paraguay: "
-                    "título y hora UTC, marco, barra de escala, las ciudades "
+                    "título y hora local (UTC-3), marco, barra de escala, las ciudades "
                     "principales, la flecha del norte, coordenadas en los bordes "
                     "y la firma. Apagada, la captura sale limpia.",
             enabled_when={"paraguay": True},

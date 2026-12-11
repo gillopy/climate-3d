@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { cuandoParaguay } from "../formato";
 import type { Job, JobSummary, LogLine } from "../types";
 
 const ETIQUETAS: Record<Job["status"], string> = {
@@ -20,11 +21,6 @@ const NIVEL: Record<LogLine["level"], string> = {
 function peso(bytes: number): string {
   if (bytes > 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-/** "2026-11-02T03:04:05+00:00" -> "02/11 03:04" (UTC, igual que la consola). */
-function cuando(iso: string): string {
-  return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`;
 }
 
 const esGif = (nombre: string) => nombre.toLowerCase().endsWith(".gif");
@@ -153,7 +149,7 @@ export function JobPanel({ job, corridas, onSelect, onCancel, onReveal }: Props)
                     <span className="run__name">{corrida.product_name}</span>
                     <span className="run__meta">
                       <span className="run__when">
-                        {cuando(corrida.created_at)}
+                        {cuandoParaguay(corrida.created_at)}
                       </span>
                       <span className="run__stage">{corrida.stage}</span>
                     </span>
@@ -183,7 +179,7 @@ export function JobPanel({ job, corridas, onSelect, onCancel, onReveal }: Props)
             <div>
               <p className="job__product">{job.product_name}</p>
               <code className="job__id">
-                {job.id} · {cuando(job.created_at)}
+                {job.id} · {cuandoParaguay(job.created_at)}
               </code>
             </div>
 

@@ -10,6 +10,42 @@ export function fechaCorta(iso: string): string {
   return iso.replace("T", " ").replace("Z", " UTC");
 }
 
+// Paraguay es UTC-3 todo el año (sin horario de verano desde 2024). Se desplaza
+// el instante y se lee con getUTC* para que el resultado no dependa del huso del
+// navegador: la app habla de hora de Paraguay, no de la del equipo.
+const DESFASE_PARAGUAY_MS = -3 * 3_600_000;
+const _dos = (n: number) => String(n).padStart(2, "0");
+
+function _localParaguay(iso: string): Date | null {
+  if (!iso) return null;
+  const instante = new Date(iso);
+  if (Number.isNaN(instante.getTime())) return null;
+  return new Date(instante.getTime() + DESFASE_PARAGUAY_MS);
+}
+
+/** "2026-11-02T03:04:05+00:00" -> "2026-11-02 00:04" (hora de Paraguay). */
+export function fechaHoraParaguay(iso: string): string {
+  const t = _localParaguay(iso);
+  if (!t) return "-";
+  return `${t.getUTCFullYear()}-${_dos(t.getUTCMonth() + 1)}-${_dos(t.getUTCDate())} `
+    + `${_dos(t.getUTCHours())}:${_dos(t.getUTCMinutes())}`;
+}
+
+/** "2026-11-02T03:04:05+00:00" -> "02/11 00:04" (hora de Paraguay). */
+export function cuandoParaguay(iso: string): string {
+  const t = _localParaguay(iso);
+  if (!t) return "-";
+  return `${_dos(t.getUTCDate())}/${_dos(t.getUTCMonth() + 1)} `
+    + `${_dos(t.getUTCHours())}:${_dos(t.getUTCMinutes())}`;
+}
+
+/** Hora con segundos (HH:MM:SS) en hora de Paraguay. */
+export function horaParaguay(iso: string): string {
+  const t = _localParaguay(iso);
+  if (!t) return "--:--";
+  return `${_dos(t.getUTCHours())}:${_dos(t.getUTCMinutes())}:${_dos(t.getUTCSeconds())}`;
+}
+
 export function pesoArchivo(bytes: number): string {
   return bytes >= 1_048_576
     ? `${(bytes / 1_048_576).toFixed(1)} MB`

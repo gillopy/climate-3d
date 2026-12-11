@@ -600,7 +600,7 @@ Aun así, el control llega a **125 m/px** (el mismo del diálogo de Worldview): 
   `datos/paraguay_gadm.json` (el mismo que usa NISAR). Con la ficha apagada se
   dibuja sólo el país, sin costuras internas. Se dibuja a 2x y se reduce con
   LANCZOS; el grosor es automático (~2 px a 1200). El contorno va **negro**.
-- **Ficha cartográfica** (`ficha`, apagada por defecto): agrega título y hora UTC,
+- **Ficha cartográfica** (`ficha`, apagada por defecto): agrega título y hora local (UTC-3),
   marco, barra de escala en km, las ocho ciudades (punto rojo y rótulo amarillo),
   flecha del norte, coordenadas en los bordes y firma. El texto va sin caja, con
   el mismo formato tipográfico de los pósteres. Con ficha encendida el contorno y
