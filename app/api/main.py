@@ -69,6 +69,20 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _revalidar_media(request: Request, call_next):
+    """La carpeta de media es una cache compartida: el navegador debe revalidar.
+
+    `StaticFiles` ya manda ETag/Last-Modified, así que los 304 siguen siendo
+    baratos. `no-cache` solo evita que una corrida nueva se vea igual que la
+    anterior porque el navegador se quedó con el PNG viejo.
+    """
+    respuesta = await call_next(request)
+    if request.url.path.startswith("/media/"):
+        respuesta.headers["Cache-Control"] = "no-cache"
+    return respuesta
+
 gestor = JobManager(MEDIA)
 
 # Visor NISAR: busqueda y browse publico, separado del catalogo de recetas.

@@ -68,6 +68,19 @@ class ContratoDeLaApi(unittest.TestCase):
             self.assertIn(clave, cuerpo)
         self.assertTrue(all("id" in p and "params" in p for p in cuerpo["products"]))
 
+    def test_media_pide_revalidacion(self):
+        # La carpeta de media es una cache compartida: el navegador no puede
+        # quedarse con la imagen de una corrida anterior.
+        respuesta = self.cliente.get("/media/no-existe-123.png")
+
+        self.assertEqual(respuesta.status_code, 404)
+        self.assertEqual(respuesta.headers.get("cache-control"), "no-cache")
+
+    def test_fuera_de_media_no_se_fuerza(self):
+        respuesta = self.cliente.get("/api/health")
+
+        self.assertNotEqual(respuesta.headers.get("cache-control"), "no-cache")
+
     def test_fechas_de_un_producto_desconocido_es_404_con_motivo(self):
         respuesta = self.cliente.get("/api/catalog/no-existe/dates")
 
