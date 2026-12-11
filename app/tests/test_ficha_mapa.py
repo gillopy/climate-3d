@@ -66,6 +66,14 @@ class Proyecciones(unittest.TestCase):
             self.assertGreater(pixeles, 0)
             self.assertLess(pixeles, 900 * 0.30)
 
+    def test_bbox_mapea_un_rectangulo(self):
+        """GeoColor plano no es cuadrado: el ancho y el alto van por separado."""
+        proyector = ficha_mapa.BBox(*CAJA)
+        x, y = proyector.pixel((CAJA[0] + CAJA[2]) / 2,
+                               (CAJA[1] + CAJA[3]) / 2, 600, 300)
+        self.assertAlmostEqual(x, 300.0)
+        self.assertAlmostEqual(y, 150.0)
+
     def test_el_contorno_de_la_ficha_sale_del_geojson_de_departamentos(self):
         """El borde nacional usa el mismo GeoJSON que los departamentos.
 
@@ -134,6 +142,24 @@ class Cli(unittest.TestCase):
         self.assertEqual(aplicar_ficha.main(self._args()), 0)
         # El segundo run no puede cambiar la imagen: la marca la protege.
         self.assertTrue((self.frames / "cuadro_001.png.ficha").is_file())
+
+    def test_aplica_a_un_cuadro_rectangular(self):
+        """GeoColor plano es más ancho que alto: la ficha se acomoda igual."""
+        rect = self.carpeta / "rect.png"
+        Image.new("RGB", (500, 400), (30, 60, 90)).save(rect)
+        args = [
+            "--entrada", str(rect),
+            "--modo", "bbox",
+            "--caja", *[str(v) for v in CAJA],
+            "--desde", "2026-12-11T11:40",
+            "--titulo", "RECT",
+            "--producto", "Producto",
+            "--firma", "Firma",
+        ]
+        self.assertEqual(aplicar_ficha.main(args), 0)
+        with Image.open(rect) as im:
+            self.assertEqual(im.size, (500, 400))
+        self.assertTrue((self.carpeta / "rect.png.ficha").is_file())
 
 
 class Recetas(unittest.TestCase):

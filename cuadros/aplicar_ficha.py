@@ -97,12 +97,8 @@ def _aplica(archivo: Path, proyector, args, cuando: datetime, pais, departamento
         return False
     with Image.open(archivo) as origen:
         imagen = origen.convert("RGB")
-    if imagen.width != imagen.height:
-        print(f"  aviso: {archivo.name} no es cuadrado ({imagen.width}x"
-              f"{imagen.height}); lo salteo")
-        return False
     salida = dibujar(
-        imagen, imagen.width, proyector, t=cuando,
+        imagen, imagen.width, proyector, alto=imagen.height, t=cuando,
         titulo=args.titulo, producto=args.producto, firma=args.firma,
         rotulo=args.rotulo, diario=args.diario,
         pais=pais, departamentos=departamentos)

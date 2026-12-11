@@ -63,9 +63,10 @@ def _fuente(tam: int, negrita: bool = False):
         return ImageFont.load_default(size=max(8, int(tam)))
 
 
-def _dentro(caja_txt, margen: float, gran: int) -> bool:
+def _dentro(caja_txt, margen: float, ancho: int, alto: int) -> bool:
     x0, y0, x1, y1 = caja_txt
-    return x0 >= margen and y0 >= margen and x1 <= gran - margen and y1 <= gran - margen
+    return (x0 >= margen and y0 >= margen
+            and x1 <= ancho - margen and y1 <= alto - margen)
 
 
 def _solapa(a, b, pad: float = 0) -> bool:
@@ -147,17 +148,21 @@ class BBox:
     este: float
     norte: float
 
-    def pixel(self, lon: float, lat: float, lado: int) -> tuple[float, float]:
-        x = (lon - self.oeste) / (self.este - self.oeste) * lado
-        y = (self.norte - lat) / (self.norte - self.sur) * lado
+    def pixel(self, lon: float, lat: float, ancho: int,
+              alto: int | None = None) -> tuple[float, float]:
+        alto = alto or ancho
+        x = (lon - self.oeste) / (self.este - self.oeste) * ancho
+        y = (self.norte - lat) / (self.norte - self.sur) * alto
         return x, y
 
-    def km_por_pixel(self, lado: int) -> float:
+    def km_por_pixel(self, ancho: int, alto: int | None = None) -> float:
         lat = math.radians((self.sur + self.norte) / 2.0)
-        return (self.este - self.oeste) * 111.32 * math.cos(lat) / lado
+        return (self.este - self.oeste) * 111.32 * math.cos(lat) / ancho
 
-    def etiquetas(self, lado: int) -> tuple[list[tuple[str, float, float]],
-                                            list[tuple[str, float, float]]]:
+    def etiquetas(self, ancho: int, alto: int | None = None
+                  ) -> tuple[list[tuple[str, float, float]],
+                             list[tuple[str, float, float]]]:
+        alto = alto or ancho
         paso_lon = _paso_grados(self.este - self.oeste)
         paso_lat = _paso_grados(self.norte - self.sur)
         lons = []
@@ -165,14 +170,14 @@ class BBox:
         valor = inicio
         while valor <= self.este + 1e-9:
             if self.oeste + paso_lon * 0.02 < valor < self.este - paso_lon * 0.02:
-                x, _ = self.pixel(valor, self.sur, lado)
+                x, _ = self.pixel(valor, self.sur, ancho, alto)
                 lons.append((_texto_lon(valor), x, 0.0))
             valor += paso_lon
         lats = []
         valor = math.ceil(self.sur / paso_lat) * paso_lat
         while valor <= self.norte + 1e-9:
             if self.sur + paso_lat * 0.02 < valor < self.norte - paso_lat * 0.02:
-                _, y = self.pixel(self.oeste, valor, lado)
+                _, y = self.pixel(self.oeste, valor, ancho, alto)
                 lats.append((_texto_lat(valor), 0.0, y))
             valor += paso_lat
         return lons, lats
@@ -191,7 +196,8 @@ class Ortho:
         self.lat0 = math.radians(self.lat)
         self.s = max(1e-9, math.sin(math.radians(min(90.0, self.radio))))
 
-    def pixel(self, lon: float, lat: float, lado: int) -> tuple[float, float]:
+    def pixel(self, lon: float, lat: float, lado: int,
+              alto: int | None = None) -> tuple[float, float]:
         dlon = math.radians(lon) - self.lon0
         latr = math.radians(lat)
         x = math.sin(dlon) * math.cos(latr) / self.s
@@ -216,7 +222,7 @@ class Ortho:
         )
         return math.degrees(lon), math.degrees(lat)
 
-    def km_por_pixel(self, lado: int) -> float:
+    def km_por_pixel(self, lado: int, alto: int | None = None) -> float:
         # En el centro, el semiancho del cuadro es R·sin(radio) y abarca
         # `radio` radianes de superficie.
         return 2.0 * R_TIERRA_KM * self.s / lado
@@ -273,8 +279,9 @@ class Ortho:
             valor += paso
         return salida
 
-    def etiquetas(self, lado: int) -> tuple[list[tuple[str, float, float]],
-                                            list[tuple[str, float, float]]]:
+    def etiquetas(self, lado: int, alto: int | None = None
+                  ) -> tuple[list[tuple[str, float, float]],
+                             list[tuple[str, float, float]]]:
         paso = _paso_grados(self.radio * 2.0)
         lons = []
         for texto, x_norm in self._cruces_lon(-0.965, paso):
@@ -301,18 +308,22 @@ def _distancia_escala(km_por_pixel: float, lado: int) -> tuple[float, float]:
 
 def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
             titulo: str, producto: str = "", firma: str = FIRMA,
-            rotulo: str = "", diario: bool = False,
+            rotulo: str = "", diario: bool = False, alto: int | None = None,
             ciudades=CIUDADES, pais=None, departamentos=None) -> Image.Image:
     """Dibuja el vestuario sobre la captura y la devuelve en RGB.
 
     Sin cajas: el título, el producto, la hora y la firma son texto con halo,
     igual que en los pósteres de GOES y ECMWF. `pais` y `departamentos` son
     anillos lon/lat opcionales; país y departamentos se dibujan al mismo grosor,
-    siempre debajo de las etiquetas.
+    siempre debajo de las etiquetas. `alto` permite fichas no cuadradas (GeoColor
+    plano): el marco y los rótulos se acomodan al rectángulo.
     """
-    escala = 2 if lado <= 4000 else 1
-    gran = lado * escala
-    capa = Image.new("RGBA", (gran, gran), (0, 0, 0, 0))
+    alto = alto or lado
+    escala = 2 if max(lado, alto) <= 4000 else 1
+    ancho_gran = lado * escala
+    alto_gran = alto * escala
+    gran = max(ancho_gran, alto_gran)   # referencia para tipografía y márgenes
+    capa = Image.new("RGBA", (ancho_gran, alto_gran), (0, 0, 0, 0))
     lapiz = ImageDraw.Draw(capa)
 
     # Contorno negro, igual que el modo "solo borde": se lee sobre la nube y
@@ -320,9 +331,9 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
     # completos de los departamentos son continuos (sin cortes) y el contorno
     # nacional sale de la misma unión, así no hay líneas duplicadas.
     if pais or departamentos:
-        trazo = max(1, round(max(2.0, lado / 1200) * escala))
+        trazo = max(1, round(max(2.0, min(lado, alto) / 1200) * escala))
         for anillo in list(departamentos or ()) + list(pais or ()):
-            puntos = [proyector.pixel(lon, lat, lado) for lon, lat in anillo]
+            puntos = [proyector.pixel(lon, lat, lado, alto) for lon, lat in anillo]
             puntos = [(x * escala, y * escala) for x, y in puntos]
             if len(puntos) >= 2:
                 lapiz.line(puntos, fill=(0, 0, 0, 255), width=trazo,
@@ -358,7 +369,7 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
     # ------------------------------------------------------- rosa del norte
     n_alto = round(gran * 0.070)
     n_ancho = round(gran * 0.032)
-    cx = gran - margen - round(gran * 0.030)
+    cx = ancho_gran - margen - round(gran * 0.030)
     punta = margen + round(gran * 0.006)
     base = punta + n_alto
     muesca = punta + n_alto * 0.70
@@ -385,7 +396,7 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
     etiqueta_alto = round(gran * 0.012)
     xs = margen
     # La barra queda arriba de la fila de coordenadas del borde inferior.
-    ys = (gran - margen - round(gran * 0.026)
+    ys = (alto_gran - margen - round(gran * 0.026)
           - etiqueta_alto - bar_alto)
     mitad = barra / 2
     lapiz.rectangle([xs, ys, xs + mitad, ys + bar_alto], fill=(247, 248, 248, 240))
@@ -403,14 +414,14 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
 
     # ------------------------------------------------------------ firma
     if firma:
-        pie = gran - margen - round(gran * 0.022)
-        lapiz.text((gran - margen, pie), firma, font=f_firma,
+        pie = alto_gran - margen - round(gran * 0.022)
+        lapiz.text((ancho_gran - margen, pie), firma, font=f_firma,
                    fill=TINTA_DIM, anchor="rs", stroke_width=trazo,
                    stroke_fill=HALO)
         ancho_firma = lapiz.textlength(firma, font=f_firma)
-        ocupados.append((gran - margen - ancho_firma - 6 * escala,
+        ocupados.append((ancho_gran - margen - ancho_firma - 6 * escala,
                          pie - f_firma.size - 6 * escala,
-                         gran - margen + 6 * escala, pie + 6 * escala))
+                         ancho_gran - margen + 6 * escala, pie + 6 * escala))
 
     if rotulo:
         ry = y + round(gran * 0.010)
@@ -418,14 +429,14 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
                    stroke_width=trazo, stroke_fill=HALO)
 
     # ------------------------------------------------------------ coordenadas
-    lons, lats = proyector.etiquetas(lado)
+    lons, lats = proyector.etiquetas(lado, alto)
     for texto, x, _ in lons:
         px = x * escala
-        py = gran - margen - round(gran * 0.004)
+        py = alto_gran - margen - round(gran * 0.004)
         bbox = lapiz.textbbox((0, 0), texto, font=f_coord, anchor="ms",
                               stroke_width=trazo)
         caja_txt = (px + bbox[0], py + bbox[1], px + bbox[2], py + bbox[3])
-        if not _dentro(caja_txt, margen, gran):
+        if not _dentro(caja_txt, margen, ancho_gran, alto_gran):
             continue
         if any(_solapa(caja_txt, otra, 2 * escala) for otra in ocupados):
             continue
@@ -440,7 +451,7 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
         bbox = lapiz.textbbox((0, 0), texto, font=f_coord, anchor="lm",
                               stroke_width=trazo)
         caja_txt = (px + bbox[0], py + bbox[1], px + bbox[2], py + bbox[3])
-        if not _dentro(caja_txt, margen, gran):
+        if not _dentro(caja_txt, margen, ancho_gran, alto_gran):
             continue
         if any(_solapa(caja_txt, otra, 2 * escala) for otra in ocupados):
             continue
@@ -452,7 +463,7 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
 
     # ----------------------------------------------------------- ciudades
     radio = max(3 * escala, gran * 0.0032)
-    puntos = [(nombre, *proyector.pixel(lon, lat, lado))
+    puntos = [(nombre, *proyector.pixel(lon, lat, lado, alto))
               for nombre, lon, lat in ciudades]
     puntos_dot = [(x * escala - radio * 2.2, y * escala - radio * 2.2,
                    x * escala + radio * 2.2, y * escala + radio * 2.2)
@@ -464,22 +475,22 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
         bbox = lapiz.textbbox((0, 0), nombre, font=f_ciudad, anchor="lm",
                               stroke_width=trazo)
         ancho = bbox[2] - bbox[0]
-        alto = bbox[3] - bbox[1]
+        alto_txt = bbox[3] - bbox[1]
         dx = x + radio * 2.4
         candidatos = [
             (dx, y),
             (x - radio * 2.4 - ancho, y),
-            (x - ancho / 2, y - radio * 2.4 - alto / 2),
-            (x - ancho / 2, y + radio * 2.4 + alto / 2),
-            (dx, y - radio * 1.6 - alto / 2),
-            (dx, y + radio * 1.6 + alto / 2),
-            (x - radio * 2.4 - ancho, y - radio * 1.6 - alto / 2),
-            (x - radio * 2.4 - ancho, y + radio * 1.6 + alto / 2),
+            (x - ancho / 2, y - radio * 2.4 - alto_txt / 2),
+            (x - ancho / 2, y + radio * 2.4 + alto_txt / 2),
+            (dx, y - radio * 1.6 - alto_txt / 2),
+            (dx, y + radio * 1.6 + alto_txt / 2),
+            (x - radio * 2.4 - ancho, y - radio * 1.6 - alto_txt / 2),
+            (x - radio * 2.4 - ancho, y + radio * 1.6 + alto_txt / 2),
         ]
         elegido = None
         for tx, ty in candidatos:
             caja_txt = (tx + bbox[0], ty + bbox[1], tx + bbox[2], ty + bbox[3])
-            if not _dentro(caja_txt, limite, gran):
+            if not _dentro(caja_txt, limite, ancho_gran, alto_gran):
                 continue
             if any(_solapa(caja_txt, otra, 3 * escala) for otra in ocupados):
                 continue
@@ -505,12 +516,13 @@ def dibujar(imagen: Image.Image, lado: int, proyector, *, t: datetime,
 
     # --------------------------------------------------------------- marco
     banda = max(2 * escala, round(gran * 0.0035))
-    lapiz.rectangle([0, 0, gran - 1, gran - 1], outline=(0, 0, 0, 235), width=banda)
+    lapiz.rectangle([0, 0, ancho_gran - 1, alto_gran - 1],
+                    outline=(0, 0, 0, 235), width=banda)
     filete = banda + round(gran * 0.0035)
-    lapiz.rectangle([filete, filete, gran - 1 - filete, gran - 1 - filete],
+    lapiz.rectangle([filete, filete, ancho_gran - 1 - filete, alto_gran - 1 - filete],
                     outline=(247, 248, 248, 150), width=max(1, round(escala)))
 
-    capa = capa.resize((lado, lado), Image.LANCZOS)
+    capa = capa.resize((lado, alto), Image.LANCZOS)
     salida = imagen.convert("RGBA").copy()
     salida.alpha_composite(capa)
     return salida.convert("RGB")
