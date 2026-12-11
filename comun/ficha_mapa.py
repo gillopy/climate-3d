@@ -41,6 +41,10 @@ CIUDADES = (
 #: Firma del pie. `--firma` o `CLIMATE3D_FIRMA` la reemplazan.
 FIRMA = os.environ.get("CLIMATE3D_FIRMA", "Graphic by @Gillo97")
 
+#: Versión del dibujo de la ficha. Subirla hace que `aplicar_ficha` vuelva a
+#: dibujar sobre cuadros ya marcados, sin invalidar el render (RECETA_VERSION).
+VERSION_FICHA = "v2"
+
 TINTA = (247, 248, 248, 245)
 TINTA_DIM = (208, 214, 224, 235)
 AMARILLO = (255, 214, 64, 255)

@@ -7,9 +7,11 @@ pósteres y series, y que la receta inserte la ficha antes de la animación.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -140,9 +142,24 @@ class Cli(unittest.TestCase):
 
     def test_no_reaplica_si_la_ficha_ya_esta(self):
         self.assertEqual(aplicar_ficha.main(self._args()), 0)
+        cuadro = self.frames / "cuadro_001.png"
+        antes = cuadro.read_bytes()
         self.assertEqual(aplicar_ficha.main(self._args()), 0)
         # El segundo run no puede cambiar la imagen: la marca la protege.
+        self.assertEqual(cuadro.read_bytes(), antes)
         self.assertTrue((self.frames / "cuadro_001.png.ficha").is_file())
+
+    def test_una_marca_de_otra_version_se_redibuja(self):
+        """Un cambio de estilo no puede quedar tapado por la marca vieja."""
+        self.assertEqual(aplicar_ficha.main(self._args()), 0)
+        cuadro = self.frames / "cuadro_001.png"
+        marca = cuadro.with_suffix(cuadro.suffix + ".ficha")
+        marca.write_text("ficha v1\n", encoding="utf-8")
+        # La marca es más nueva que el PNG: con la sola regla de mtime se salteaba.
+        os.utime(marca, (time.time() + 5, time.time() + 5))
+        self.assertEqual(aplicar_ficha.main(self._args()), 0)
+        self.assertEqual(marca.read_text(encoding="utf-8").strip(),
+                         f"ficha {ficha_mapa.VERSION_FICHA}")
 
     def test_aplica_a_un_cuadro_rectangular(self):
         """GeoColor plano es más ancho que alto: la ficha se acomoda igual."""

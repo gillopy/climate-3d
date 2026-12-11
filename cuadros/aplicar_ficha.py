@@ -13,6 +13,10 @@ Para una serie, `--desde` es el instante del primer cuadro y `--paso` los
 minutos entre cuadros (los modelos usan horas × 60). Los pósteres de modelos con
 `_fhNNN` en el nombre toman su hora de pronóstico del nombre.
 
+Cada PNG aplicado deja una marca `.ficha` con `VERSION_FICHA`: si no coincide
+(porque cambió el dibujo), la ficha se redibuja sobre el cuadro existente sin
+obligar a re-renderizar ni re-descargar.
+
 Uso (lo arma la consola; a mano sirve igual):
 
     .venv\\Scripts\\python.exe cuadros\\aplicar_ficha.py --entrada job --modo ortho \\
@@ -30,8 +34,8 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 
-from ficha_mapa import (FIRMA, BBox, Ortho, anillos, contorno_union,  # noqa: E402
-                        dibujar, sello_tiempo)
+from ficha_mapa import (FIRMA, BBox, Ortho, VERSION_FICHA, anillos,  # noqa: E402
+                        contorno_union, dibujar, sello_tiempo)
 from PIL import Image  # noqa: E402
 
 GEOJSON = RAIZ / "datos" / "paraguay.json"
@@ -90,10 +94,26 @@ def _marca(archivo: Path) -> Path:
     return archivo.with_suffix(archivo.suffix + ".ficha")
 
 
+def _al_dia(archivo: Path, marca: Path) -> bool:
+    """True si la marca es de esta versión y no es más vieja que el PNG.
+
+    El contenido cuenta: un cambio de estilo sube `VERSION_FICHA` y redibuja los
+    cuadros ya marcados sin obligar a re-renderizar ni re-descargar.
+    """
+    if not marca.is_file():
+        return False
+    if marca.stat().st_mtime < archivo.stat().st_mtime:
+        return False
+    try:
+        return marca.read_text(encoding="utf-8").strip() == f"ficha {VERSION_FICHA}"
+    except OSError:
+        return False
+
+
 def _aplica(archivo: Path, proyector, args, cuando: datetime, pais, departamentos) -> bool:
     """Aplica la ficha a un PNG; `False` si ya estaba aplicada."""
     marca = _marca(archivo)
-    if marca.is_file() and marca.stat().st_mtime >= archivo.stat().st_mtime:
+    if _al_dia(archivo, marca):
         return False
     with Image.open(archivo) as origen:
         imagen = origen.convert("RGB")
@@ -105,7 +125,7 @@ def _aplica(archivo: Path, proyector, args, cuando: datetime, pais, departamento
     parcial = archivo.with_suffix(archivo.suffix + ".parcial")
     salida.save(parcial, format="PNG")
     parcial.replace(archivo)
-    marca.write_text("ficha\n", encoding="utf-8")
+    marca.write_text(f"ficha {VERSION_FICHA}\n", encoding="utf-8")
     return True
 
 
