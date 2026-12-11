@@ -35,6 +35,7 @@ sys.path.insert(0, str(RAIZ / "comun"))
 from estilo import BG, FUENTE, TXT, TXT_DIM, WM_COLOR, tipografia  # noqa: E402
 from meteosat import BBOX, CAPAS, PASO, normaliza_encuadre  # noqa: E402
 from rutas import SALIDAS  # noqa: E402
+import paralelo  # noqa: E402
 
 PX = 1400
 DPI = 140
@@ -325,6 +326,10 @@ def main(argv=None) -> int:
                     help="no estampar la fecha/hora en el cuadro")
     ap.add_argument("--out", help="carpeta de salida (por defecto, comun.rutas.SALIDAS)")
     ap.add_argument("--frames", help="carpeta de cuadros (default: frames_meteosat_*)")
+    ap.add_argument("--paralelo", type=int, default=1,
+                    help="procesos de render en paralelo (default: 1)")
+    ap.add_argument("--rango", nargs=2, type=int, metavar=("S", "E"),
+                    help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if args.px < 200:
@@ -358,21 +363,46 @@ def main(argv=None) -> int:
 
     sello = _sello(args, args.px)
     archivo_sello = frames_dir / ".sello_render"
-    previo = (archivo_sello.read_text(encoding="utf-8").strip()
-              if archivo_sello.exists() else None)
-    if previo is not None and previo != sello:
-        viejos = list(frames_dir.glob("cuadro_*.png"))
-        for p in viejos:
-            p.unlink()
-        print(f"Cambiaron los parametros de render -> se descartan {len(viejos)} cuadros")
-    archivo_sello.write_text(sello, encoding="utf-8")
+    # Sólo el padre decide el sello; un hijo no puede borrar cuadros ajenos.
+    if not args.rango:
+        previo = (archivo_sello.read_text(encoding="utf-8").strip()
+                  if archivo_sello.exists() else None)
+        if previo is not None and previo != sello:
+            viejos = list(frames_dir.glob("cuadro_*.png"))
+            for p in viejos:
+                p.unlink()
+            print(f"Cambiaron los parametros de render -> se descartan {len(viejos)} cuadros")
+        archivo_sello.write_text(sello, encoding="utf-8")
 
     tiempos = [t0 + timedelta(minutes=args.paso * i) for i in range(args.n)]
     print(f"Meteosat-12 {vista} | {args.n} cuadro(s) desde {t0:%Y-%m-%d %H:%M} UTC | "
           f"salida {args.px}px | frames en {frames_dir}")
+    if args.rango:
+        desde_rango, hasta_rango = args.rango
+    else:
+        desde_rango, hasta_rango = 1, len(tiempos)
+
+    if not args.rango and args.paralelo > 1 and len(tiempos) > 1:
+        def _comando(a: int, b: int) -> list[str]:
+            return [sys.executable, str(Path(__file__).resolve()),
+                    *sys.argv[1:], "--rango", str(a), str(b)]
+
+        def _aviso(a: int, b: int, segundos: float) -> None:
+            print(f"  lote {a}-{b} ok ({segundos:.0f}s)", flush=True)
+
+        t_inicio = time.time()
+        paralelo.correr(paralelo.repartir(len(tiempos), args.paralelo, 1),
+                        _comando, args.paralelo, _aviso, t_inicio)
+        print(f"{len(tiempos)} cuadros en {frames_dir}")
+        print("Arma el video con: .venv\\Scripts\\python.exe animar\\armar.py "
+              f"--frames \"{frames_dir}\"")
+        return 0
+
     inicio = time.time()
     hechos = 0
     for i, t in enumerate(tiempos, 1):
+        if i < desde_rango or i > hasta_rango:
+            continue
         crudo = frames_dir / f"crudo_{i:03d}.png"
         destino = frames_dir / f"cuadro_{i:03d}.png"
         if not crudo.exists():

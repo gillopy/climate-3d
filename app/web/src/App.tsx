@@ -584,6 +584,12 @@ export default function App() {
                   } else if (nombre === "ultimos" && valor === true) {
                     if ("snapshot" in siguiente) siguiente.snapshot = false;
                     if ("ultimo" in siguiente) siguiente.ultimo = false;
+                  } else if (nombre === "ficha" && valor === true) {
+                    // La ficha ya dibuja el contorno: el toggle sobra.
+                    if ("borde" in siguiente) siguiente.borde = false;
+                  } else if (nombre === "borde" && valor === true) {
+                    // El contorno limpio y la ficha son excluyentes.
+                    if ("ficha" in siguiente) siguiente.ficha = false;
                   }
                   // Cambiar la banda puede dejar la paleta elegida fuera de la
                   // lista: cae en la primera que siga disponible.

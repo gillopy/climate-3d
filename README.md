@@ -370,11 +370,18 @@ en [`comun/rgb_goes.py`](./comun/rgb_goes.py).
 ![Snapshot de Paraguay del 31 de octubre de 2026](docs/galeria/snapshot_paraguay_2026-10-31T0000.png)
 
 No es una serie: es **una imagen** recortada a los bordes del país. El encuadre no se escribe
-a mano —sale del GeoJSON de Paraguay más un margen— y la capa se pide a **NASA GIBS** (por
-defecto True Color de VIIRS NOAA-20; `--capa` acepta las demás). Sin globo, sin rótulos ni
-barra de color: la captura es la imagen, con el contorno del país dibujado encima. Con
-`--firms` se superponen los focos de calor. Los scripts son
-[`descargar/snapshot_paraguay.py`](./descargar/snapshot_paraguay.py) y
+a mano —sale del GeoJSON de Paraguay (`datos/paraguay.json`) más un margen— y la capa se pide
+a **NASA GIBS** (por defecto True Color de VIIRS NOAA-20; `--capa` acepta las demás). Sin
+globo, sin rótulos ni barra de color: la captura es la imagen. El contorno nacional limpio
+del modo "solo borde" sale de `datos/paraguay_gadm.json` (el mismo de NISAR) y se dibuja
+**negro**; con `--ficha` el contorno y los departamentos salen del **mismo**
+`datos/paraguay.json` (la unión de los polígonos), al **mismo grosor** y con anillos
+continuos, más el título y la hora UTC, el marco, la escala en km, las ocho ciudades
+principales (punto rojo, rótulo amarillo), la flecha del norte, las coordenadas en los bordes
+y la firma (`--firma` o `CLIMATE3D_FIRMA`; por defecto `Graphic by @Gillo97`). El texto va
+sin caja, como en los pósteres. Con `--firms` se superponen los focos de calor. Sin `--ficha`
+la captura sale limpia; con `--borde` y sin ficha, sólo el contorno del país, sin
+departamentos. Los scripts son [`descargar/snapshot_paraguay.py`](./descargar/snapshot_paraguay.py) y
 [`cuadros/snapshot_paraguay.py`](./cuadros/snapshot_paraguay.py).
 
 ### "Solo Paraguay" y "Últimos datos": dos controles transversales
@@ -387,7 +394,11 @@ dependen del producto:
   el **margen** que elijas (0-20 %). GeoColor y los modelos (precipitación, anomalía y
   viento) lo resuelven como mapa plano cuadrado; los GOES, como un zoom del globo. Todos
   salen en **captura limpia**: sin títulos, créditos, halo, leyenda, costas ni aro, con el
-  contorno del país dibujado. Himawari, MUR y follaje no la tienen.
+  contorno del país dibujado. **Dibujar el contorno** permite apagarlo; **Ficha
+  cartográfica** agrega título, hora, marco, escala, ciudades, norte, coordenadas y firma
+  usando los departamentos (`datos/paraguay.json`). Ficha y contorno son **excluyentes**:
+  activar uno apaga el otro, así nunca se dibuja el borde dos veces. Himawari, MUR y
+  follaje no la tienen.
 - **Últimos datos**: ignora la ventana de fechas y resuelve los N cuadros más nuevos
   publicados. En los GOES la cadencia es de 10 min y la lista es la misma para todos
   (10, 12, 24, 36, 48, 60). GeoColor se resuelve contra GIBS (que contesta una imagen

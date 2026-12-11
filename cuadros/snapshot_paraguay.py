@@ -1,24 +1,31 @@
 """Compone la captura de Paraguay: la imagen de GIBS + el contorno del país.
 
-Sin globo, sin rótulos, sin barra de color: la captura es la imagen. El contorno
-sale del mismo GeoJSON que define la cobertura, así el borde cae exactamente donde
-está el país en el recorte.
+Sin globo, sin rótulos, sin barra de color: la captura es la imagen. La cobertura
+sale de `datos/paraguay.json` (un polígono por departamento); con `--ficha` el
+contorno nacional y las divisiones departamentales salen del mismo GeoJSON, al
+mismo grosor, y el modo "solo borde" usa el contorno limpio de
+`datos/paraguay_gadm.json` (el mismo que usa NISAR).
+
+Con `--ficha` se agrega el vestuario cartográfico: título, marco, barra de escala,
+las ciudades principales, la flecha del norte, coordenadas en los bordes y la
+firma. Sin la bandera, la captura sale limpia, igual que siempre.
 
 Con `--firms` se superponen además los focos de calor de NASA FIRMS que dejó
 `descargar/firms.py` en la carpeta de crudos. La proyección es la misma del
 contorno (la imagen es EPSG:4326), así que el foco cae en su píxel sin reproyectar.
 
 La línea se dibuja a 2x y se reduce con LANCZOS: a 2000 px una línea de 1 px queda
-escalonada si se dibuja directo.
+escalonada si se dibuja directo. La ficha usa la misma técnica.
 
 Uso (desde la raíz del proyecto):
 
     .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --fecha 2026-11-01 --hora 15
+    .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --fecha 2026-11-01 --hora 15 --ficha
     .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --fecha 2026-11-01 --hora 15 --sin-borde
-    .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --fecha 2026-11-01 --hora 15 --firms
+    .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --fecha 2026-11-01 --hora 15 --firms --ficha
     .venv\\Scripts\\python.exe cuadros\\snapshot_paraguay.py --help   # no toca la red
 
-Salida: `snapshot_paraguay_<AAAA-MM-DDTHHMM>_<PX>px[_firms].png`.
+Salida: `snapshot_paraguay_<AAAA-MM-DDTHHMM>_<PX>px[_ficha][_firms].png`.
 """
 from __future__ import annotations
 
@@ -32,31 +39,32 @@ from PIL import Image, ImageDraw, ImageFont
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
+from ficha_mapa import (anillos, contorno_union, FIRMA, BBox,  # noqa: E402
+                        dibujar as dibujar_ficha)
 from firms import (CELDA_FOCO, RADIO_FOCO, VENTANAS, agrupar,  # noqa: E402
                    color_foco, etiqueta, factor_gravedad, filtrar, leer,
                    nombre_csv, ventana)
-from paraguay import (MARGEN, caja_geojson, crudo_mas_nuevo,  # noqa: E402
-                      nombre_captura, px_para_mpp, solo_paraguay, ts_de_crudo)
+from paraguay import (CAPA, MARGEN, caja_geojson, crudo_mas_nuevo,  # noqa: E402
+                      es_diaria, nombre_capa, nombre_captura, px_para_mpp,
+                      solo_paraguay, ts_de_crudo)
 from rutas import SALIDAS  # noqa: E402
 
-GEOJSON = RAIZ / "datos" / "paraguay_gadm.json"
+#: Cobertura: un polígono por departamento (también dibuja las divisiones).
+GEOJSON = RAIZ / "datos" / "paraguay.json"
+#: Contorno nacional limpio para el modo "solo borde" (el mismo de NISAR).
+GEOJSON_PAIS = RAIZ / "datos" / "paraguay_gadm.json"
 
 FECHA = "2026-11-01"
 HORA = 15
 MINUTO = 0
 PX = 3600
-CAPA = "truecolor"
 # El contorno va en negro; el grosor automático crece con el lado de la captura.
 BORDE_COLOR = "#000000"
-BORDE_ANCHO = 0.0                      # 0 = automático (1,6 px por cada 1600 px de lado)
+BORDE_ANCHO = 0.0                      # 0 = automático (2 px por cada 1200 px de lado)
 SOMBRA_ANCHO = 2.4
 SOMBRA_ALFA = 55
 
-# Focos de FIRMS: color por confianza y tamaño por gravedad (paleta y escala en
-# `comun/firms.py`). El halo oscuro los hace legibles sobre nube blanca y el núcleo
-# casi blanco marca el centro del píxel.
 
-# La tipografía del crédito la resuelve `estilo.ruta_fuente` (ver `_fuente`).
 def _anillos(geometria) -> list[list[tuple[float, float]]]:
     """Anillos exteriores e interiores de un Polygon o MultiPolygon."""
     tipo = geometria.get("type")
@@ -67,6 +75,30 @@ def _anillos(geometria) -> list[list[tuple[float, float]]]:
         for anillo in poligono:
             anillos.append([(float(p[0]), float(p[1])) for p in anillo])
     return anillos
+
+
+def _anillos_pais(datos: dict) -> list[list[tuple[float, float]]]:
+    """Contorno exterior del país a partir de los polígonos que lo componen.
+
+    El GeoJSON nuevo trae un polígono por departamento. Unirlos con shapely deja
+    el contorno nacional limpio (sin las costuras internas); si shapely falla, el
+    llamador cae a dibujar todos los anillos como borde exterior.
+    """
+    try:
+        from shapely.geometry import shape
+        from shapely.ops import unary_union
+        from shapely.validation import make_valid
+
+        geometrias = []
+        for feature in datos.get("features", []):
+            geometria = feature.get("geometry")
+            if geometria:
+                geometrias.append(make_valid(shape(geometria)))
+        if not geometrias:
+            return []
+        return _anillos(unary_union(geometrias).__geo_interface__)
+    except Exception:
+        return []
 
 
 def _a_pixel(lon: float, lat: float, caja, lado: int, escala: int,
@@ -85,29 +117,55 @@ def _a_pixel(lon: float, lat: float, caja, lado: int, escala: int,
 
 def dibujar_borde(imagen: Image.Image, caja, geojson: Path, lado: int,
                   color: str = BORDE_COLOR, ancho: float = BORDE_ANCHO,
-                  sombra: bool = False) -> Image.Image:
-    """Dibuja el contorno de Paraguay sobre la captura, con antialias."""
+                  sombra: bool = False, departamentos: bool = False,
+                  geojson_pais: Path | None = None) -> Image.Image:
+    """Dibuja el contorno de Paraguay sobre la captura, con antialias.
+
+    Con `departamentos` se agregan las divisiones administrativas como líneas
+    finas y el contorno nacional queda más grueso. Sin la bandera se dibuja sólo
+    el borde del país: la captura limpia no gana costuras internas.
+
+    `geojson_pais` es el contorno nacional limpio (el de NISAR). Si no se pasa,
+    se usa la unión de los polígonos de `geojson`; la unión puede dejar costuras
+    internas cuando los departamentos no comparten los vértices exactos.
+    """
     # A 2x un lado de 7600 px pide ~1 GB; arriba de 4000 se dibuja 1:1.
     escala = 2 if lado <= 4000 else 1
     capa = Image.new("RGBA", (lado * escala, lado * escala), (0, 0, 0, 0))
     lapiz = ImageDraw.Draw(capa)
 
     datos = json.loads(Path(geojson).read_text(encoding="utf-8"))
-    anillos = []
+    todos = []
     for feature in datos.get("features", []):
-        anillos.extend(_anillos(feature.get("geometry", {})))
+        todos.extend(_anillos(feature.get("geometry", {})))
+    if geojson_pais is not None:
+        pais = json.loads(Path(geojson_pais).read_text(encoding="utf-8"))
+        exteriores = []
+        for feature in pais.get("features", []):
+            exteriores.extend(_anillos(feature.get("geometry", {})))
+    else:
+        exteriores = _anillos_pais(datos) or todos
 
-    grosor = ancho if ancho > 0 else max(1.6, lado / 1400)
+    grosor = ancho if ancho > 0 else max(2.0, lado / 1200)
     trazo = max(1, round(grosor * escala))
-    for anillo in anillos:
-        puntos = [_a_pixel(lon, lat, caja, lado, escala) for lon, lat in anillo]
-        if len(puntos) < 3:
-            continue
-        if sombra:
-            # Un filo oscuro debajo del blanco: la línea se lee sobre la nube.
-            lapiz.line(puntos, fill=(0, 0, 0, SOMBRA_ALFA),
-                       width=trazo + round(SOMBRA_ANCHO * escala), joint="curve")
-        lapiz.line(puntos, fill=color, width=trazo, joint="curve")
+    fino = max(1, round(grosor * 0.55 * escala))
+
+    def traza(anillos, grosor_trazo: int) -> None:
+        for anillo in anillos:
+            puntos = [_a_pixel(lon, lat, caja, lado, escala) for lon, lat in anillo]
+            if len(puntos) < 3:
+                continue
+            if sombra:
+                # Un filo oscuro debajo del blanco: la línea se lee sobre la nube.
+                lapiz.line(puntos, fill=(0, 0, 0, SOMBRA_ALFA),
+                           width=grosor_trazo + round(SOMBRA_ANCHO * escala),
+                           joint="curve")
+            lapiz.line(puntos, fill=color, width=grosor_trazo, joint="curve")
+
+    if departamentos:
+        # Las costuras internas van más finas: el país manda sobre el detalle.
+        traza(todos, fino)
+    traza(exteriores, trazo)
 
     capa = capa.resize((lado, lado), Image.LANCZOS)
     salida = imagen.convert("RGBA").copy()
@@ -189,20 +247,38 @@ def _leyenda(imagen: Image.Image, texto: str, lado: int) -> Image.Image:
 def componer(crudo: Path, caja, geojson: Path, lado: int, borde: bool = True,
              color: str = BORDE_COLOR, ancho: float = BORDE_ANCHO,
              sombra: bool = False, credito: str = "", focos=(),
-             rotulo: str = "") -> Image.Image:
+             rotulo: str = "", ficha: bool = False, firma: str = FIRMA,
+             capa: str = CAPA, t: datetime | None = None,
+             geojson_pais: Path | None = GEOJSON_PAIS) -> Image.Image:
     with Image.open(crudo) as origen:
         imagen = origen.convert("RGB")
     if imagen.size != (lado, lado):
         raise SystemExit(f"{crudo.name}: {imagen.size[0]}x{imagen.size[1]}, "
                          f"se esperaba {lado}x{lado}. Revisá --px/margen.")
-    if borde:
-        imagen = dibujar_borde(imagen, caja, geojson, lado, color, ancho, sombra)
+    # Con ficha el contorno lo dibuja la ficha, una sola vez, SIEMPRE: el toggle
+    # "Dibujar el contorno" queda deshabilitado porque la ficha ya usa el GeoJSON
+    # con los departamentos. Sin ficha, el toggle dibuja solo el país.
+    if borde and not ficha:
+        imagen = dibujar_borde(imagen, caja, geojson, lado, color, ancho, sombra,
+                               departamentos=False, geojson_pais=geojson_pais)
     if focos:
         imagen = dibujar_focos(imagen, caja, focos, lado)
-    if rotulo:
-        imagen = _leyenda(imagen, rotulo, lado)
-    if credito:
-        imagen = _credito(imagen, credito, lado)
+    if ficha:
+        # La ficha manda: contorno nacional y departamentos salen del MISMO
+        # GeoJSON (`paraguay.json`), así el borde no se dibuja dos veces y las
+        # costuras son continuas. La firma reemplaza al crédito viejo.
+        pais = contorno_union(geojson)
+        departamentos = anillos(geojson)
+        imagen = dibujar_ficha(
+            imagen, lado, BBox(*caja), t=t or datetime.now(),
+            titulo="PARAGUAY · SNAPSHOT SATELITAL",
+            producto=nombre_capa(capa), firma=firma or credito, rotulo=rotulo,
+            diario=es_diaria(capa), pais=pais, departamentos=departamentos)
+    else:
+        if rotulo:
+            imagen = _leyenda(imagen, rotulo, lado)
+        if credito:
+            imagen = _credito(imagen, credito, lado)
     return imagen
 
 
@@ -225,7 +301,10 @@ def main(argv=None) -> int:
     ap.add_argument("--margen", type=float, default=MARGEN,
                     help=f"margen alrededor del país (por defecto {MARGEN})")
     ap.add_argument("--geojson", default=str(GEOJSON),
-                    help="GeoJSON usado para la cobertura y el contorno")
+                    help="GeoJSON de cobertura y divisiones (paraguay.json)")
+    ap.add_argument("--geojson-pais", default=str(GEOJSON_PAIS),
+                    help="contorno nacional limpio para el borde "
+                         "(paraguay_gadm.json, el de NISAR)")
     ap.add_argument("--entrada", help="carpeta donde buscar el crudo "
                                        "(por defecto, la de salida)")
     ap.add_argument("--crudo", help="PNG crudo de GIBS (por defecto, el que deja "
@@ -240,6 +319,12 @@ def main(argv=None) -> int:
                     help="grosor del contorno en px; 0 = automático según el lado")
     ap.add_argument("--sombra", action="store_true",
                     help="filo oscuro debajo del contorno (para líneas claras)")
+    ap.add_argument("--ficha", action="store_true",
+                    help="agrega título, marco, escala, ciudades, norte, "
+                         "coordenadas y firma (sin la bandera sale limpia)")
+    ap.add_argument("--firma", default=FIRMA,
+                    help=f"firma del pie de la ficha (por defecto {FIRMA!r}; "
+                         f"también CLIMATE3D_FIRMA)")
     ap.add_argument("--credito", default="", help="texto de crédito (opcional)")
     ap.add_argument("--firms", action="store_true",
                     help="superpone los focos de calor de NASA FIRMS "
@@ -311,10 +396,15 @@ def main(argv=None) -> int:
     imagen = componer(crudo, caja, Path(args.geojson), args.px,
                       borde=not args.sin_borde, color=args.borde_color,
                       ancho=args.borde_ancho, sombra=args.sombra,
-                      credito=args.credito, focos=focos, rotulo=rotulo)
+                      credito=args.credito, focos=focos, rotulo=rotulo,
+                      ficha=args.ficha, firma=args.firma, capa=args.capa, t=t,
+                      geojson_pais=Path(args.geojson_pais))
 
-    destino = salidas / nombre_captura(args.capa, t, args.px,
-                                       "firms" if args.firms else "")
+    variantes = "_".join(parte for parte in (
+        "ficha" if args.ficha else "",
+        "firms" if args.firms else "",
+    ) if parte)
+    destino = salidas / nombre_captura(args.capa, t, args.px, variantes)
     tmp = destino.with_suffix(".png.parcial")
     imagen.save(tmp, format="PNG")
     tmp.replace(destino)

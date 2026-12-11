@@ -60,6 +60,36 @@ CAPAS = {
 }
 CAPA = "truecolor"
 
+#: Nombre legible de cada capa para los rótulos del render (ficha del mapa).
+NOMBRES_CAPA = {
+    "truecolor": "NOAA-20 / VIIRS · color real",
+    "noaa21": "NOAA-21 / VIIRS · color real",
+    "snpp": "Suomi NPP / VIIRS · color real",
+    "aqua": "Aqua / MODIS · color real",
+    "terra": "Terra / MODIS · color real",
+    "geocolor": "GOES-19 ABI · GeoColor",
+    "noaa20_m11i2i1": "NOAA-20 · M11-I2-I1",
+    "noaa20_m3i3m11": "NOAA-20 · M3-I3-M11",
+    "noaa20_i1i2i1": "NOAA-20 · I1-I2-I1",
+    "noaa20_m11m7m5": "NOAA-20 · M11-M7-M5",
+    "noaa20_m5m4m3": "NOAA-20 · M5-M4-M3",
+    "noaa21_m11i2i1": "NOAA-21 · M11-I2-I1",
+    "noaa21_m3i3m11": "NOAA-21 · M3-I3-M11",
+    "noaa21_i1i2i1": "NOAA-21 · I1-I2-I1",
+    "noaa21_m11m7m5": "NOAA-21 · M11-M7-M5",
+    "noaa21_m5m4m3": "NOAA-21 · M5-M4-M3",
+    "noaa20_dnb": "NOAA-20 · Day/Night Band",
+    "noaa21_dnb": "NOAA-21 · Day/Night Band",
+    "noaa20_dnb_marble": "NOAA-20 · Black Marble",
+    "noaa21_dnb_marble": "NOAA-21 · Black Marble",
+}
+
+
+def nombre_capa(capa: str) -> str:
+    """Nombre humano de la capa, para el título de la ficha cartográfica."""
+    return NOMBRES_CAPA.get(capa, capa)
+
+
 # Cada cuánto publica: los compuestos diarios (VIIRS, MODIS) arman uno por día;
 # las capas del geoestacionario (GeoColor), cada 10 minutos.
 PASO_DIARIO = timedelta(days=1)

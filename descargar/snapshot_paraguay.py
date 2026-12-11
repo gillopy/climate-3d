@@ -1,7 +1,7 @@
 """Descarga una **captura** (snapshot) de NASA GIBS recortada a Paraguay.
 
 No es una serie: es **una sola imagen**. El encuadre no se escribe a mano: sale del
-GeoJSON de Paraguay (`datos/paraguay_gadm.json`) más un margen, así la cobertura
+GeoJSON de Paraguay (`datos/paraguay.json`) más un margen, así la cobertura
 queda definida por los bordes del país.
 
 La capa por defecto es True Color VIIRS (NOAA-20). `--capa` acepta además NOAA-21
@@ -55,7 +55,7 @@ TIMEOUT_SONDA = 10
 FALLOS_DE_RED = 5          # reintentos de la sonda antes de declarar GIBS caído
 RESPALDO = DATOS / "_snapshot"
 
-GEOJSON = RAIZ / "datos" / "paraguay_gadm.json"
+GEOJSON = RAIZ / "datos" / "paraguay.json"
 
 FECHA = "2026-11-01"                   # UTC
 HORA = 15                              # UTC (15z = mediodía en Paraguay)
@@ -243,7 +243,7 @@ def main(argv=None) -> int:
                     help=f"margen alrededor del país, fracción del lado "
                          f"(por defecto {MARGEN})")
     ap.add_argument("--geojson", default=str(GEOJSON),
-                    help="GeoJSON que define la cobertura (por defecto, Paraguay GADM)")
+                    help="GeoJSON que define la cobertura (por defecto, Paraguay)")
     ap.add_argument("--capa", default=CAPA, choices=tuple(CAPAS),
                     help=f"truecolor/noaa21/... = Color real 250 m diario; "
                          f"noaa20_m11i2i1/... = composiciones de bandas; "

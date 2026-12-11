@@ -68,7 +68,7 @@ class Controles(unittest.TestCase):
         self.assertEqual(
             set(self.params),
             {
-                "snapshot", "paraguay", "margen",
+                "snapshot", "paraguay", "margen", "borde", "ficha",
                 "satelite", "ventana", "ultimos", "ultimos_n", "ultimo",
                 "hora", "resolucion", "compuesto",
                 "hora_desde", "hora_hasta", "animar", "fps",

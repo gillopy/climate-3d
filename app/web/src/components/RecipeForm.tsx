@@ -66,7 +66,7 @@ const SECCIONES: {
   {
     id: "encuadre",
     titulo: "Encuadre & superposiciones",
-    descripcion: "Proyección espacial, recorte Paraguay y focos FIRMS.",
+    descripcion: "Proyección espacial, recorte Paraguay, borde, ficha y focos FIRMS.",
     nombres: [
       "encuadre",
       "proyeccion",
@@ -78,13 +78,15 @@ const SECCIONES: {
       "firms_fuente",
       "firms_alcance",
       "firms_ventana",
+      "borde",
+      "ficha",
     ],
   },
   {
     id: "salida",
     titulo: "Salida & composición",
-    descripcion: "Resolución en píxeles, fondo, bordes y mezcla.",
-    nombres: ["resolucion", "fondo", "borde", "alpha"],
+    descripcion: "Resolución en píxeles, fondo y mezcla.",
+    nombres: ["resolucion", "fondo", "alpha"],
   },
   {
     id: "tiempo",

@@ -47,7 +47,7 @@ HISTORIAL = "historial.jsonl"
 
 # Subir esto invalida la cache: la firma tiene que representar la receta entera,
 # incluido como se dibuja (paleta, fondo, capas), no solo los parametros.
-RECETA_VERSION = 16
+RECETA_VERSION = 19
 
 # Reparto del progreso entre etapas. La descarga y el render son lo que pesa.
 _PESO = {"download": 0.4, "render": 0.5, "animate": 0.1}
@@ -752,9 +752,16 @@ class JobManager:
         )
 
     def _publicar(self, job: Job) -> None:
+        inicio = _epoch(job.started_at)
         frames = self._frames_dir(job)
         if frames is not None:
-            cuadros = sorted(frames.glob("cuadro_*.png"))
+            todos = sorted(frames.glob("cuadro_*.png"))
+            # La carpeta de trabajo es una cache compartida por recetas
+            # identicas: publicar solo los cuadros de ESTA corrida. Si el render
+            # se reuso y no dejo ninguno nuevo, el mas reciente, que es el
+            # resultado vigente. Asi una corrida de 1 cuadro publica 1 imagen.
+            cuadros = [p for p in todos if p.stat().st_mtime >= inicio - 1.0]
+            cuadros = cuadros or todos[-1:]
             if cuadros:
                 self._artefacto(job, cuadros[0], "image")
                 if len(cuadros) > 1:
@@ -770,7 +777,6 @@ class JobManager:
         # La carpeta de trabajo es una cache compartida por recetas identicas:
         # publicar solo lo que dejo ESTA corrida. Si no dejo nada nuevo (render
         # ya hecho), se publica el mas reciente, que es el resultado vigente.
-        inicio = _epoch(job.started_at)
         nuevos = [p for p in posters if p.stat().st_mtime >= inicio - 1.0]
         for poster in (nuevos or posters[-1:]):
             self._artefacto(job, poster, "image")

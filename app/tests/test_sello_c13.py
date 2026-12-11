@@ -92,3 +92,21 @@ class SelloDeAspecto(unittest.TestCase):
             c13._sello_render(_args(paleta="clean_ir")),
             c13._sello_render(_args(paleta="c13_ir")),
         )
+
+
+@unittest.skipUnless(HAY_RENDER, "faltan matplotlib/xarray en este entorno")
+class LotesParalelos(unittest.TestCase):
+    """El reparto de cuadros entre los procesos de render."""
+
+    def test_sin_paralelo_respeta_el_lote(self):
+        self.assertEqual(c13._lotes(60, 1, 8)[:2], [(1, 8), (9, 16)])
+        self.assertEqual(len(c13._lotes(60, 1, 1)), 60)
+
+    def test_con_paralelo_reparte_en_tramos_continuos(self):
+        self.assertEqual(c13._lotes(60, 4, 1),
+                         [(1, 15), (16, 30), (31, 45), (46, 60)])
+
+    def test_paralelo_mayor_que_cuadros_no_crea_vacios(self):
+        self.assertEqual(c13._lotes(5, 8, 1),
+                         [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)])
+        self.assertEqual(c13._lotes(0, 4, 1), [])

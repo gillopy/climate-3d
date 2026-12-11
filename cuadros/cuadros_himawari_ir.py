@@ -37,6 +37,7 @@ sys.path.insert(0, str(RAIZ / "descargar"))
 from paleta_gibs import CMAP_GIBS_CLEAN_IR, VMAX as VMAX_GIBS, VMIN as VMIN_GIBS  # noqa: E402
 from rutas import DATOS, SALIDAS  # noqa: E402
 from estilo import BG, TXT, TXT_DIM  # noqa: E402
+import paralelo  # noqa: E402
 
 SAT, BANDA = "H09", 13
 TITULO = "H09 HIMAWARI-9 · BRIGHTNESS TEMPERATURE · BAND 13 (10.4 µm)"
@@ -340,6 +341,9 @@ def main(argv=None) -> int:
     ap.add_argument("--frames", help="carpeta de cuadros (default: frames_<etiqueta>)")
     ap.add_argument("--lote", type=int, default=8,
                     help="cuadros por proceso (cada lote corre en su propio proceso)")
+    ap.add_argument("--paralelo", type=int, default=1,
+                    help="procesos de render en paralelo (default: 1). Con >1 "
+                         "reparte los cuadros en lotes continuos y usa más RAM")
     ap.add_argument("--tope", type=int, default=2750,
                     help="resolucion del campo reproyectado (default: igual al campo)")
     ap.add_argument("--solo-poster", action="store_true",
@@ -423,19 +427,25 @@ def main(argv=None) -> int:
           flush=True)
 
     # Cada lote corre en su propio proceso: la RAM de un cuadro (el campo leido y
-    # la malla reproyectada) no se acumula entre cuadros.
+    # la malla reproyectada) no se acumula entre cuadros. Con `--paralelo > 1` se
+    # corren varios lotes a la vez; `comun/paralelo.py` los reparte.
     import subprocess
-    t_inicio = time.time()
-    for s in range(1, len(slots) + 1, args.lote):
-        e = min(s + args.lote - 1, len(slots))
+
+    def _comando(s: int, e: int) -> list[str]:
         cmd = [sys.executable, str(Path(__file__).resolve()),
                *sys.argv[1:], "--rango", str(s), str(e)]
         # El `--forzar` que decide el sello no viene en argv: hay que pasarlo, o el
         # hijo saltea los cuadros existentes y el lote "termina" sin renderizar.
         if args.forzar and "--forzar" not in sys.argv:
             cmd.append("--forzar")
-        subprocess.run(cmd, check=True)
-        print(f"  lote {s}-{e} ok ({time.time() - t_inicio:.0f}s)", flush=True)
+        return cmd
+
+    def _aviso(s: int, e: int, segundos: float) -> None:
+        print(f"  lote {s}-{e} ok ({segundos:.0f}s)", flush=True)
+
+    t_inicio = time.time()
+    paralelo.correr(paralelo.repartir(len(slots), args.paralelo, args.lote),
+                    _comando, args.paralelo, _aviso, t_inicio)
 
     archivo_sello.write_text(sello, encoding="utf-8")
 

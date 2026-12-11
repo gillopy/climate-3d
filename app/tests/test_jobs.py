@@ -13,6 +13,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -239,6 +240,27 @@ class PublicarArtefactos(Base):
         nombres = [a.name for a in trabajo.artifacts]
         self.assertEqual(nombres, ["cuadro_001.png", "cuadro_003.png", "animacion.mp4"])
         self.assertEqual(trabajo.artifacts[-1].kind, "video")
+
+    def test_una_corrida_de_un_cuadro_no_publica_los_viejos_de_la_cache(self):
+        """La cache compartida acumula cuadros: publicar solo los de esta corrida.
+
+        Mismo síntoma que la corrida de C13: la carpeta traía el cuadro de una
+        corrida anterior y el job publicaba dos imágenes para un solo cuadro.
+        """
+        trabajo = _nuevo_job(self.media)
+        frames = trabajo.work / "frames"
+        frames.mkdir(parents=True)
+        viejo = frames / "cuadro_20261211T1430.png"
+        viejo.write_bytes(b"png")
+        antiguo = time.time() - 3600
+        os.utime(viejo, (antiguo, antiguo))
+        (frames / "cuadro_20261211T1440.png").write_bytes(b"png")
+        trabajo.started_at = jobs._ahora()
+
+        self.gestor._publicar(trabajo)
+
+        self.assertEqual([a.name for a in trabajo.artifacts],
+                         ["cuadro_20261211T1440.png"])
 
     def test_publica_el_poster_suelto_de_esta_corrida(self):
         trabajo = _nuevo_job(self.media)

@@ -35,6 +35,7 @@ from firms import (CELDA_FOCO, RADIO_FOCO, VENTANAS, agrupar,  # noqa: E402
 from rutas import SALIDAS  # noqa: E402
 from paraguay import dentro  # noqa: E402
 from snapshot_paraguay import dibujar_focos  # noqa: E402
+import paralelo  # noqa: E402
 
 # Sudam?rica + Caribe: Paraguay entra c?modo y el terminador barre el dominio entero.
 BBOX = (-85.0, -40.0, -35.0, 15.0)      # oeste, sur, este, norte
@@ -513,6 +514,10 @@ def main(argv=None) -> int:
                     help="completo = todos los focos del área; paraguay = sólo los "
                          "que caen dentro del país")
     ap.add_argument("--out", help="carpeta de salida (por defecto, comun.rutas.SALIDAS)")
+    ap.add_argument("--paralelo", type=int, default=1,
+                    help="procesos de render en paralelo (default: 1)")
+    ap.add_argument("--rango", nargs=2, type=int, metavar=("S", "E"),
+                    help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     sat = args.sat.upper()
@@ -548,14 +553,17 @@ def main(argv=None) -> int:
     # as? se rehacen en vez de reutilizarse con el r?tulo anterior.
     sello = _sello_render(args, salida_alto)
     archivo_sello = frames_dir / ".sello_render"
-    previo = (archivo_sello.read_text(encoding="utf-8").strip()
-              if archivo_sello.exists() else None)
-    if previo is not None and previo != sello:
-        viejos = list(frames_dir.glob("cuadro_*.png"))
-        for p in viejos:
-            p.unlink()
-        print(f"Cambiaron los parámetros de render -> se descartan {len(viejos)} cuadros")
-    archivo_sello.write_text(sello, encoding="utf-8")
+    # Sólo el proceso padre decide el sello; un hijo no puede borrar cuadros que
+    # otro hijo acaba de escribir.
+    if not args.rango:
+        previo = (archivo_sello.read_text(encoding="utf-8").strip()
+                  if archivo_sello.exists() else None)
+        if previo is not None and previo != sello:
+            viejos = list(frames_dir.glob("cuadro_*.png"))
+            for p in viejos:
+                p.unlink()
+            print(f"Cambiaron los parámetros de render -> se descartan {len(viejos)} cuadros")
+        archivo_sello.write_text(sello, encoding="utf-8")
 
     tiempos = [t0 + timedelta(minutes=args.paso * i) for i in range(args.n)]
 
@@ -577,9 +585,34 @@ def main(argv=None) -> int:
 
     print(f"GeoColor {vista} | {args.n} cuadros desde {t0:%Y-%m-%d %H:%M} UTC | "
           f"salida {args.px}x{salida_alto} px | frames en {frames_dir}")
+    if args.rango:
+        desde_rango, hasta_rango = args.rango
+    else:
+        desde_rango, hasta_rango = 1, len(tiempos)
+
+    # Con `--paralelo > 1` la tanda entera se reparte en procesos hijos; cada hijo
+    # vuelve con `--rango S E` y renderiza sólo ese tramo.
+    if not args.rango and args.paralelo > 1 and len(tiempos) > 1:
+        def _comando(a: int, b: int) -> list[str]:
+            return [sys.executable, str(Path(__file__).resolve()),
+                    *sys.argv[1:], "--rango", str(a), str(b)]
+
+        def _aviso(a: int, b: int, segundos: float) -> None:
+            print(f"  lote {a}-{b} ok ({segundos:.0f}s)", flush=True)
+
+        t_inicio = time.time()
+        paralelo.correr(paralelo.repartir(len(tiempos), args.paralelo, 1),
+                        _comando, args.paralelo, _aviso, t_inicio)
+        print(f"{len(tiempos)} cuadros en {frames_dir}")
+        print("Armá el video con: .venv\\Scripts\\python.exe animar\\armar.py "
+              f"--frames \"{frames_dir}\"")
+        return 0
+
     inicio = time.time()
     hechos = 0
     for i, t in enumerate(tiempos, 1):
+        if i < desde_rango or i > hasta_rango:
+            continue
         crudo = frames_dir / f"crudo_{i:03d}.jpg"
         destino = frames_dir / f"cuadro_{i:03d}.png"
         if not crudo.exists():

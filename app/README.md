@@ -233,7 +233,7 @@ GET  /media/...
 
 | Producto | Descarga | Render | Animación |
 | --- | --- | --- | --- |
-| GOES IR (C13, G19/G18/G16) | `descargar_goes.py --sat --banda C13 --desde --hasta --paso` | `cuadros_c13_ir.py --desde --n --paso --px --centro LON 0 --radio 90 --datos --out --frames --lote 1` | `armar.py --frames --fps --formato mp4 --salida` |
+| GOES IR (C13, G19/G18/G16) | `descargar_goes.py --sat --banda C13 --desde --hasta --paso` | `cuadros_c13_ir.py --desde --n --paso --px --centro LON 0 --radio 90 --datos --out --frames --lote 1 --paralelo N` | `armar.py --frames --fps --formato mp4 --salida` |
 | GOES banda ABI (C01-C16) | `descargar_goes.py --sat --banda --desde --hasta --paso` | `poster_goes_banda.py --banda --sat --desde --n --paso --px --paleta --centro --recorte` | `armar.py` sobre `--frames` |
 | GOES LST (ABI L2, 2 km) | `descargar_goes_lst.py --sat --desde --hasta --paso 60` | `poster_goes_lst.py --sat --desde --n --paso 60 --px --vmin --vmax --out` | `armar.py` sobre `--frames` |
 | GOES color real (C01+C02+C03) | `truecolor_goes.py --desde --n --paso --sat` | `poster_goes_truecolor.py --centro LON 0 --px --out` o `poster_goes_disco.py --px --out` | `armar.py` sobre la serie |
@@ -242,10 +242,19 @@ GET  /media/...
 | Precipitación ECMWF | `precipitacion_ecmwf.py --modelo --fecha --ciclo --hasta-hora --paso 3` | `cuadros_precipitacion.py ... --px --fondo-globo --salidas` | `armar.py` |
 | Anomalía 2 m ECMWF | `anomalia_2t_ecmwf.py ... --paso 3` | `cuadros_anomalia_2t.py ...` | `armar.py` |
 | Viento 250 mb (IFS o GFS) | `viento_250_mslp.py --modelo --fecha --ciclo --hasta-hora --paso 3` | `cuadros_viento_250.py ... --modelo --px --fondo-globo --salidas` | `armar.py` |
-| Snapshot Paraguay | `snapshot_paraguay.py --capa --fecha --hora --minuto --px --margen --out` | `snapshot_paraguay.py --capa --fecha --entrada --salidas [--sin-borde]` | — |
+| Snapshot Paraguay | `snapshot_paraguay.py --capa --fecha --hora --minuto --px --margen --out` | `snapshot_paraguay.py --capa --fecha --entrada --salidas [--sin-borde] [--ficha] [--geojson-pais]` | — |
 | Follaje PACE | `pace_landvi.py --desde --hasta` | `cuadros_follaje.py --desde --hasta --px --out` | `armar.py` |
 | Meteosat-12 (MTG) | `meteosat.py --desde --n --paso --px --capa --encuadre` | `cuadros_meteosat.py --desde --n --paso --px --capa --encuadre [--centro 0 0]` | `armar.py` sobre `--frames` |
 | CBERS-4A recorte | `cbers.py --zona --km --detalle --desde --hasta` | `cuadros_cbers.py --entrada --out` | — |
+
+El render por series corre varios lotes **en paralelo** (`--paralelo`). Lo decide
+`comun/paralelo.py` combinando **núcleos físicos** (deja dos libres para la app) y
+**RAM libre** (con un colchón del 25 % y una estimación por cuadro), con techo 4:
+en máquinas chicas o con poca memoria baja a 1. Cada proceso toma un tramo
+continuo de cuadros y usa su propia RAM. `CLIMATE3D_PARALELO` lo fuerza a mano
+(bajar a 1 para depurar o subir con más memoria). Hoy está aplicado a C13,
+Himawari, GeoColor, Meteosat-12 y GOES banda; los demás renderers de series usan
+el mismo patrón y se suman igual.
 
 ### Fechas y datos faltantes
 
@@ -584,12 +593,31 @@ pide más detalle del que la capa tiene.
 Aun así, el control llega a **125 m/px** (el mismo del diálogo de Worldview): genera
 ~7600 px y un PNG de 40-50 MB, con el detalle real de 250 m interpolado.
 
-- **La cobertura sale del GeoJSON** (`datos/paraguay_gadm.json`): se calcula la caja
-  que encierra al país y se agranda con el `margen` que elige el usuario. No hay
-  bbox escrito a mano.
-- El **contorno de Paraguay** se dibuja en negro sobre la imagen, a 2x y reducido con
-  LANCZOS (si no, a 3600 px queda escalonado). El grosor es automático: ~2 px a 3200.
-  Se puede apagar o cambiar con `--borde-ancho`.
+- **La cobertura sale del GeoJSON** (`datos/paraguay.json`, un polígono por
+  departamento): se calcula la caja que encierra al país y se agranda con el
+  `margen` que elige el usuario. No hay bbox escrito a mano.
+- El **contorno nacional limpio** del modo "solo borde" sale de
+  `datos/paraguay_gadm.json` (el mismo que usa NISAR). Con la ficha apagada se
+  dibuja sólo el país, sin costuras internas. Se dibuja a 2x y se reduce con
+  LANCZOS; el grosor es automático (~2 px a 1200). El contorno va **negro**.
+- **Ficha cartográfica** (`ficha`, apagada por defecto): agrega título y hora UTC,
+  marco, barra de escala en km, las ocho ciudades (punto rojo y rótulo amarillo),
+  flecha del norte, coordenadas en los bordes y firma. El texto va sin caja, con
+  el mismo formato tipográfico de los pósteres. Con ficha encendida el contorno y
+  los departamentos salen del **mismo** `datos/paraguay.json` (el contorno es la
+  unión de los polígonos), al **mismo grosor** y con anillos continuos: no hay
+  borde duplicado ni líneas entrecortadas. El render deja de dibujar el contorno
+  y el toggle “Dibujar el contorno” queda deshabilitado. La
+  firma sale de `--firma` o de `CLIMATE3D_FIRMA` (por defecto `Graphic by @Gillo97`).
+  Apagada, la captura sale limpia; el PNG lleva `_ficha` cuando está encendida.
+- La ficha también está disponible en **todos los productos con “Solo Paraguay”**
+  (GOES, GeoColor, NOAA-20, ECMWF): el render sale limpio y
+  [`cuadros/aplicar_ficha.py`](../cuadros/aplicar_ficha.py) le agrega el vestuario,
+  con la proyección correcta (mapa plano o globo Orthographic) y antes de armar el
+  video. Ficha y contorno son **excluyentes**: al activar uno se apaga el otro.
+- Un job publica **solo los cuadros de esa corrida**. La carpeta de trabajo es una
+  caché compartida por recetas idénticas, así que los cuadros viejos que quedaron
+  de corridas anteriores no se cuentan como artefactos.
 - Fuente: `wvs.earthdata.nasa.gov` (`REQUEST=GetSnapshot`). Las capas diarias piden
   `TIME=AAAA-MM-DD`; GeoColor pide el instante ISO y GIBS devuelve el gránulo más
   cercano, así que no hace falta acertar el slot de 10 minutos.

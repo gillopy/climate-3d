@@ -147,6 +147,17 @@ def _px(params: dict[str, Any], por_defecto: int = 1400, tope: int = 4000) -> in
         return por_defecto
 
 
+def _paralelo_render(px: int = 2712, paraguay: bool = True) -> int:
+    """Procesos de render a la vez (CPU física + RAM), ver `comun/paralelo`.
+
+    `px` y `paraguay` ajustan la estimación de RAM por cuadro. `CLIMATE3D_PARALELO`
+    lo fuerza a mano.
+    """
+    from comun.paralelo import paralelo_sugerido
+
+    return paralelo_sugerido(px, paraguay)
+
+
 def _fps(params: dict[str, Any]) -> str:
     try:
         return str(max(2, min(int(params.get("fps", 12)), 30)))
@@ -440,6 +451,137 @@ def resolver_corrida(params: dict[str, Any]) -> tuple[dict[str, Any], str | None
     return ajustado, mensaje
 
 
+#: Títulos y productos de la ficha para los productos con "Solo Paraguay".
+_FICHA_TITULOS = {
+    "goes_c13": "PARAGUAY · GOES · IR C13",
+    "goes_banda": "PARAGUAY · GOES · BANDA",
+    "goes_truecolor": "PARAGUAY · GOES · COLOR REAL",
+    "goes_lst": "PARAGUAY · GOES · LST",
+    "goes_sandwich": "PARAGUAY · GOES · SANDWICH",
+    "goes_airmass": "PARAGUAY · GOES · AIR MASS",
+    "goes_dust": "PARAGUAY · GOES · DUST",
+    "goes_firetemp": "PARAGUAY · GOES · FIRE TEMPERATURE",
+    "geocolor": "PARAGUAY · GOES-19 · GEOCOLOR",
+    "truecolor_viirs": "PARAGUAY · NOAA-20 · COLOR REAL",
+    "precipitacion_ecmwf": "PARAGUAY · ECMWF · PRECIPITACIÓN",
+    "anomalia_2t": "PARAGUAY · ECMWF · ANOMALÍA 2 m",
+    "viento_250": "PARAGUAY · VIENTO 250 mb",
+}
+_FICHA_MODELOS = {"precipitacion_ecmwf", "anomalia_2t", "viento_250"}
+_FICHA_DIARIOS = {"truecolor_viirs"}
+#: Productos cuyo encuadre Paraguay es un mapa plano (los demás son Ortho).
+_FICHA_PLANOS = {"geocolor", "goes_lst"}
+
+
+def _valor_arg(args: list[str], nombre: str) -> str | None:
+    try:
+        return args[args.index(nombre) + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def _producto_ficha(product_id: str, params: dict[str, Any]) -> str:
+    sat = str(params.get("satelite", "G19"))
+    if product_id == "goes_banda":
+        return f"{sat} · {params.get('banda', 'C13')}"
+    if product_id == "goes_c13":
+        return f"{sat} · banda 13 (10.3 µm)"
+    if product_id == "goes_truecolor":
+        return f"{sat} · C01+C02+C03"
+    if product_id == "goes_lst":
+        return f"{sat} · temperatura de superficie"
+    if product_id == "goes_sandwich":
+        return f"{sat} · VIS + IR"
+    if product_id in ("goes_airmass", "goes_dust", "goes_firetemp"):
+        return f"{sat} · {product_id.split('_', 1)[1].upper()} RGB"
+    if product_id == "geocolor":
+        return f"{sat} · GeoColor"
+    if product_id == "truecolor_viirs":
+        return "NOAA-20 / VIIRS · color real"
+    modelo = str(params.get("modelo", "ifs")).upper()
+    if product_id == "viento_250":
+        return f"{modelo} · 250 mb"
+    if product_id == "anomalia_2t":
+        return f"{modelo} · 2 m"
+    return f"{modelo} · precipitación"
+
+
+def _ficha_tiempo(product_id: str, render: Step) -> tuple[datetime, float, bool]:
+    """`(primer instante, minutos entre cuadros, es diaria)` del render."""
+    desde = _valor_arg(render.args, "--desde")
+    if desde:
+        base = datetime.fromisoformat(desde)
+        diario = "T" not in desde
+    else:
+        fecha = _valor_arg(render.args, "--fecha")
+        ciclo = _valor_arg(render.args, "--ciclo") or "00"
+        if fecha:
+            base = datetime.combine(date.fromisoformat(fecha),
+                                    time(hour=int(ciclo) % 24))
+            diario = False
+        else:
+            base = datetime.now(timezone.utc).replace(tzinfo=None)
+            diario = True
+    bruto = _valor_arg(render.args, "--paso")
+    try:
+        paso = float(bruto) if bruto is not None else 0.0
+    except (TypeError, ValueError):
+        paso = 0.0
+    if product_id in _FICHA_DIARIOS:
+        paso *= 1440
+    elif product_id in _FICHA_MODELOS:
+        paso *= 60
+    return base, paso, diario
+
+
+def _paso_ficha(product_id: str, params: dict[str, Any], work: Path,
+                plan: Plan) -> Step | None:
+    """Paso que aplica la ficha a las capturas de "Solo Paraguay".
+
+    El Snapshot la dibuja adentro de su compositor; los demás productos
+    renderizan limpio y este paso les agrega el vestuario. Se inserta antes de
+    la animación para que el video también salga con la ficha.
+    """
+    if product_id == "snapshot_paraguay":
+        return None
+    if not (_bool(params, "paraguay") and _bool(params, "ficha")):
+        return None
+    render = next((paso for paso in plan.pasos if paso.kind == "render"), None)
+    if render is None:
+        return None
+
+    from comun.paraguay import encuadre  # import local: evita el ciclo
+
+    caja = encuadre(_margen_paraguay(params))
+    base, paso, diario = _ficha_tiempo(product_id, render)
+    modo = "bbox" if product_id in _FICHA_PLANOS else "ortho"
+    args = [
+        "--entrada", str(work),
+        "--modo", modo,
+        "--desde", base.isoformat(timespec="minutes"),
+        "--paso", f"{paso:g}",
+        "--titulo", _FICHA_TITULOS.get(product_id, "PARAGUAY"),
+        "--producto", _producto_ficha(product_id, params),
+    ]
+    if modo == "bbox":
+        args += ["--caja", f"{caja['oeste']:g}", f"{caja['sur']:g}",
+                 f"{caja['este']:g}", f"{caja['norte']:g}"]
+    else:
+        args += ["--centro", f"{caja['lon']:g}", f"{caja['lat']:g}",
+                 "--radio", f"{caja['radio']:g}"]
+    if diario:
+        args.append("--diario")
+    # La ficha dibuja siempre su contorno (país + departamentos); el toggle
+    # "Dibujar el contorno" queda deshabilitado cuando la ficha está activa.
+    return Step(
+        kind="render",
+        label="agregando la ficha cartográfica",
+        script="cuadros/aplicar_ficha.py",
+        args=args,
+        expected=1,
+    )
+
+
 def planear(product_id: str, params: dict[str, Any], work: Path) -> Plan:
     """Devuelve los comandos a correr, en orden, para esta receta."""
     constructor = _CONSTRUCTORES.get(product_id)
@@ -464,6 +606,12 @@ def planear(product_id: str, params: dict[str, Any], work: Path) -> Plan:
         or _ventana_abierta(params)
         or (preset_follaje and "animar" not in params)
     )
+    # La ficha se aplica antes de armar el video: así el MP4 también la lleva.
+    paso_ficha = _paso_ficha(product_id, params, work, plan)
+    if paso_ficha is not None:
+        indice = next((i for i, paso in enumerate(plan.pasos)
+                       if paso.kind == "animate"), len(plan.pasos))
+        plan.pasos.insert(indice, paso_ficha)
     if (
         quiere_animar
         and not _snapshot(params)   # un snapshot nunca arma video
@@ -533,8 +681,14 @@ def _encuadre_paraguay(params: dict[str, Any], modo: str) -> list[str]:
 
 
 def _borde_paraguay(params: dict[str, Any]) -> str:
-    """Ruta del contorno de Paraguay si el encuadre está activo, o cadena vacía."""
-    if not _bool(params, "paraguay"):
+    """Ruta del contorno de Paraguay si el encuadre y el borde están activos.
+
+    Con la ficha encendida el contorno lo dibuja el paso de la ficha (país
+    grueso + departamentos finos); acá se devuelve vacío para no duplicarlo.
+    """
+    if not _bool(params, "paraguay") or not _bool(params, "borde", True):
+        return ""
+    if _bool(params, "ficha"):
         return ""
     return str(RAIZ_REPO / "datos" / "paraguay_gadm.json")
 
@@ -905,6 +1059,8 @@ def _goes(params: dict[str, Any], work: Path) -> Plan:
         # que ya están). El renderer le suma el sello de aspecto a esta ruta.
         "--reusar", str(_carpeta_datos(f"cuadros_render/goes_c13/{sat.lower()}")),
         "--lote", "1",
+        # Render paralelo: cada proceso toma un tramo continuo de cuadros.
+        "--paralelo", str(_paralelo_render(px, _bool(params, "paraguay"))),
     ]
     if str(params.get("paleta", "clean_ir")) == "clean_ir":
         # La rampa de GIBS tiene escala fija (-92.1 a 56.9 C). Con percentiles
@@ -1142,6 +1298,9 @@ def _snapshot_paraguay(params: dict[str, Any], work: Path) -> Plan:
     # El tamaño se pide en metros por píxel (como EOSDIS) o, si no hay, en píxeles:
     # los dos scripts resuelven el mismo lado a partir de la caja del GeoJSON.
     tamano = ["--mpp", f"{mpp:g}"] if mpp > 0 else ["--px", str(px)]
+    # El GeoJSON nuevo (paraguay.json) define cobertura y contorno; el mismo
+    # archivo se pasa a la descarga, a FIRMS y al render para que la caja no baile.
+    geojson = str(RAIZ_REPO / "datos" / "paraguay.json")
     comun = [
         "--capa", capa,
         "--fecha", inicio.isoformat(),
@@ -1149,6 +1308,7 @@ def _snapshot_paraguay(params: dict[str, Any], work: Path) -> Plan:
         "--minuto", str(minuto),
         *tamano,
         "--margen", f"{margen:g}",
+        "--geojson", geojson,
     ]
     # Con "última disponible" la fecha la resuelve GIBS: los dos scripts reciben
     # --ultima y el compositor toma el instante del nombre del crudo.
@@ -1181,6 +1341,7 @@ def _snapshot_paraguay(params: dict[str, Any], work: Path) -> Plan:
             "--capa", capa,
             "--fuente", fuente,
             "--ventana", ventana_focos,
+            "--geojson", geojson,
             "--entrada", str(crudos),
             "--out", str(crudos),
         ]
@@ -1197,6 +1358,8 @@ def _snapshot_paraguay(params: dict[str, Any], work: Path) -> Plan:
     args_render = [*comun, "--entrada", str(crudos), "--salidas", str(work)]
     if not _bool(params, "borde"):
         args_render.append("--sin-borde")
+    if _bool(params, "ficha"):
+        args_render.append("--ficha")
     if _bool(params, "firms"):
         args_render += ["--firms", "--firms-ventana", ventana_focos,
                         "--firms-alcance", _firms_alcance(params),
@@ -1609,6 +1772,8 @@ def _himawari(params: dict[str, Any], work: Path) -> Plan:
             "--out", str(work),
             "--frames", str(work / "frames"),
             "--lote", "1",
+            # Render paralelo: disco completo (más RAM por cuadro que Paraguay).
+            "--paralelo", str(_paralelo_render(px, False)),
         ],
         expected=n,
     )
@@ -1677,7 +1842,8 @@ def _meteosat(params: dict[str, Any], work: Path) -> Plan:
         kind="render",
         label=f"renderizando {n} cuadro(s) de Meteosat-12",
         script="cuadros/cuadros_meteosat.py",
-        args=[*comunes, *(["--centro", "0", "0"] if encuadre == "globo" else [])],
+        args=[*comunes, *(["--centro", "0", "0"] if encuadre == "globo" else []),
+              "--paralelo", str(_paralelo_render(px, encuadre == "paraguay"))],
         expected=n,
     )
     pasos = [descarga, render_step]
@@ -1807,7 +1973,8 @@ def _goes_banda(params: dict[str, Any], work: Path) -> Plan:
             kind="render",
             label=f"{n} cuadro(s) de {banda}",
             script="prototipos/poster_goes_banda.py",
-            args=[*comunes, "--frames", str(work / "frames")],
+            args=[*comunes, "--frames", str(work / "frames"),
+                  "--paralelo", str(_paralelo_render(px, False))],
             expected=n,
         )
     else:
@@ -2063,6 +2230,7 @@ def _geocolor(params: dict[str, Any], work: Path) -> Plan:
             "--geojson", _borde_paraguay(params),
             *(["--sin-fecha"] if py else []),
             *firms_flags,
+            "--paralelo", str(_paralelo_render(px, py)),
         ],
         expected=n,
     )

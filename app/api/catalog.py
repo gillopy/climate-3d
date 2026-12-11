@@ -1193,7 +1193,24 @@ PRODUCTS: list[Product] = [
                 help="250 m/px es el detalle de las capas I-band; las M-band llegan "
                 "a 500 m (pedir menos solo interpola)",
             ),
-            ParamSpec(name="borde", label="Dibujar el contorno", kind="toggle", default=True),
+            ParamSpec(
+                name="borde",
+                label="Dibujar el contorno",
+                kind="toggle",
+                default=True,
+                help="solo el borde nacional; se apaga si activás la ficha",
+            ),
+            ParamSpec(
+                name="ficha",
+                label="Ficha cartográfica",
+                kind="toggle",
+                default=False,
+                help="título, marco, escala, ciudades, norte, coordenadas y firma",
+                tooltip="Agrega el vestuario de carta: título y hora UTC, marco, "
+                        "barra de escala, las ciudades principales, la flecha del "
+                        "norte, coordenadas en los bordes y la firma. Apagada, la "
+                        "captura sale limpia.",
+            ),
             *_params_firms(),
         ],
     ),
@@ -1524,6 +1541,32 @@ def _con_paraguay(producto: Product) -> Product:
             enabled_when={"paraguay": True},
         ),
     )
+    producto.params.insert(
+        2,
+        ParamSpec(
+            name="borde",
+            label="Dibujar el contorno",
+            kind="toggle",
+            default=True,
+            help="contorno nacional limpio; se apaga si activás la ficha",
+            enabled_when={"paraguay": True},
+        ),
+    )
+    producto.params.insert(
+        3,
+        ParamSpec(
+            name="ficha",
+            label="Ficha cartográfica",
+            kind="toggle",
+            default=False,
+            help="título, marco, escala, ciudades, norte, coordenadas y firma",
+            tooltip="Agrega el vestuario de carta sobre la captura de Paraguay: "
+                    "título y hora UTC, marco, barra de escala, las ciudades "
+                    "principales, la flecha del norte, coordenadas en los bordes "
+                    "y la firma. Apagada, la captura sale limpia.",
+            enabled_when={"paraguay": True},
+        ),
+    )
     return producto
 
 
@@ -1589,10 +1632,11 @@ ORDEN_PARAMETROS: tuple[str, ...] = (
     "firms_fuente",
     "firms_alcance",
     "firms_ventana",
+    "borde",
+    "ficha",
     # 03 · Salida & Composición
     "resolucion",
     "fondo",
-    "borde",
     "alpha",
     # 04 · Ventana Temporal & Captura (UTC)
     "snapshot",

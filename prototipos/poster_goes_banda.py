@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ / "comun"))
 sys.path.insert(0, str(RAIZ / "prototipos"))
 
+import paralelo  # noqa: E402
 import poster_goes_truecolor as tc  # noqa: E402
 from goes_lectura import PATRON, cargar  # noqa: E402
 from poster_goes import PALETTES  # noqa: E402
@@ -236,6 +238,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="PNG de salida")
     ap.add_argument("--frames", help="carpeta de cuadros")
     ap.add_argument("--forzar", action="store_true")
+    ap.add_argument("--paralelo", type=int, default=1,
+                    help="procesos de render en paralelo (default: 1)")
+    ap.add_argument("--rango", nargs=2, type=int, metavar=("S", "E"),
+                    help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if args.banda.upper() not in TERMICAS:
@@ -272,8 +278,31 @@ def main(argv=None) -> int:
     if args.frames:
         salida = Path(args.frames)
         salida.mkdir(parents=True, exist_ok=True)
+        if args.rango:
+            inicio_rango, fin_rango = args.rango
+        else:
+            inicio_rango, fin_rango = 1, len(lista)
+
+        # Con `--paralelo > 1` la tanda entera se reparte en procesos hijos; cada
+        # hijo vuelve con `--rango S E` y renderiza sólo ese tramo.
+        if not args.rango and args.paralelo > 1 and len(lista) > 1:
+            def _comando(a: int, b: int) -> list[str]:
+                return [sys.executable, str(Path(__file__).resolve()),
+                        *sys.argv[1:], "--rango", str(a), str(b)]
+
+            def _aviso(a: int, b: int, segundos: float) -> None:
+                print(f"  lote {a}-{b} ok ({segundos:.0f}s)", flush=True)
+
+            t_inicio = time.time()
+            paralelo.correr(paralelo.repartir(len(lista), args.paralelo, 1),
+                            _comando, args.paralelo, _aviso, t_inicio)
+            print(f"Cuadros en {salida}")
+            return 0
+
         print(f"{len(lista)} cuadros -> {salida}", flush=True)
         for i, (instante, nc) in enumerate(lista, 1):
+            if i < inicio_rango or i > fin_rango:
+                continue
             destino = salida / f"cuadro_{i:03d}.png"
             if destino.exists() and not args.forzar:
                 continue
