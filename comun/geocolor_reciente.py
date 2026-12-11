@@ -12,6 +12,7 @@ Solo stdlib + Pillow, que ya está en los dos entornos.
 from __future__ import annotations
 
 import io
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -26,6 +27,23 @@ CAPAS = {
 
 PASO = 10                        # minutos entre gránulos
 INTENTOS = 36                    # 6 h hacia atrás
+#: Tope de tiempo para resolver el último slot. Si GIBS responde lento, se corta
+#: y `recipes` cae al reloj de C13 en lugar de colgar el planeo.
+PRESUPUESTO = 90.0
+#: La miniatura es de 64x64: 8 s por sonda alcanza y evita cadenas de 20 s.
+TIMEOUT = 8.0
+#: Fallas de red seguidas que se toleran antes de darse por vencido. Retroceder
+#: no sirve si la red está caída, así que no se camina 36 slots contra una caída.
+ERRORES_SEGUIDOS = 3
+#: Tamaño mínimo de una miniatura con dato.
+MIN_BYTES = 400
+#: Píxel máximo por debajo del cual la miniatura se considera negra.
+UMBRAL = 8
+
+#: Estados de una sonda. `VACIO` es normal (slot sin publicar); `ERROR` es red.
+DATO = "dato"
+VACIO = "vacio"
+ERROR = "error"
 
 #: Caja sobre Sudamérica (sur, oeste, norte, este): GeoColor la cubre de día y de
 #: noche, así que una miniatura negra significa "sin gránulo", no "sin luz".
@@ -37,8 +55,12 @@ def piso_slot(t: datetime, paso: int = PASO) -> datetime:
     return t.replace(second=0, microsecond=0, minute=t.minute - t.minute % paso)
 
 
-def _valido(t: datetime, capa: str, timeout: int = 20) -> bool:
-    """True si GIBS devuelve una imagen con dato para ese instante."""
+def _sonda(t: datetime, capa: str, timeout: float = TIMEOUT) -> str:
+    """Clasifica el slot: `DATO`, `VACIO` (negro/chico) o `ERROR` (sin respuesta).
+
+    La distinción importa: un slot vacío se salta retrocediendo; una caída de red
+    no se arregla retrocediendo, así que se cuenta y corta el planeo.
+    """
     momento = t.strftime("%Y-%m-%dT%H:%M:%SZ")
     sur, oeste, norte, este = CAJA
     url = (f"{API}?REQUEST=GetSnapshot&TIME={momento}"
@@ -47,34 +69,57 @@ def _valido(t: datetime, capa: str, timeout: int = 20) -> bool:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as respuesta:
             datos = respuesta.read()
-    except Exception:
-        return False
-    if len(datos) < 400:
-        return False
+    except Exception:  # noqa: BLE001 - la red no respondió
+        return ERROR
+    if len(datos) < MIN_BYTES:
+        return VACIO
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(datos)) as imagen:
-            return max(imagen.convert("L").getdata()) > 8
-    except Exception:
-        return False
+            return DATO if max(imagen.convert("L").getdata()) > UMBRAL else VACIO
+    except Exception:  # noqa: BLE001 - respuesta ilegible: slot vacío, no caída
+        return VACIO
+
+
+def _valido(t: datetime, capa: str, timeout: float = TIMEOUT) -> bool:
+    """Compatibilidad: True sólo si hay dato. Preferir `_sonda`."""
+    return _sonda(t, capa, timeout) == DATO
 
 
 def ultimos_slots(sat: str, n: int, ahora: datetime | None = None,
-                  paso: int = PASO, intentos: int = INTENTOS) -> list[datetime]:
-    """Los `n` slots GeoColor más nuevos publicados, del más viejo al más nuevo."""
+                  paso: int = PASO, intentos: int = INTENTOS,
+                  presupuesto: float = PRESUPUESTO,
+                  errores_seguidos: int = ERRORES_SEGUIDOS) -> list[datetime]:
+    """Los `n` slots GeoColor más nuevos publicados, del más viejo al más nuevo.
+
+    Arranca en el slot más cercano al presente y retrocede. Corta por dos motivos:
+    se agotó el presupuesto de tiempo (GIBS lento) o hubo demasiadas fallas de red
+    seguidas (GIBS caído). En ambos casos `recipes._ultimos_geocolor` atrapa el
+    `LookupError` y cae al reloj de C13.
+    """
     if n <= 0:
         return []
     capa = CAPAS.get(sat.upper(), CAPAS["G19"])
-    # Sin margen fijo: se empieza por el slot más cercano al presente y se
-    # retrocede hasta el primero que GIBS ya tenga publicado. Es una miniatura
-    # de 64x64 por sonda, así que probar unos slots de más no cuesta nada.
     t = piso_slot(ahora or datetime.now(timezone.utc).replace(tzinfo=None), paso)
+    limite = time.monotonic() + presupuesto
     ultimo: datetime | None = None
+    fallas = 0
     for _ in range(intentos):
-        if _valido(t, capa):
+        if time.monotonic() >= limite:
+            raise LookupError(
+                f"GIBS no resolvió {sat} en {presupuesto:g} s.")
+        estado = _sonda(t, capa)
+        if estado == DATO:
             ultimo = t
             break
+        if estado == ERROR:
+            fallas += 1
+            if fallas >= errores_seguidos:
+                raise LookupError(
+                    f"GIBS no responde ({fallas} fallas seguidas) para {sat}.")
+        else:
+            fallas = 0
         t -= timedelta(minutes=paso)
     if ultimo is None:
         raise LookupError(

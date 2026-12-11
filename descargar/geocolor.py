@@ -93,6 +93,12 @@ def _sesion() -> requests.Session:
     return ses
 
 
+def _tiene_dato(imagen: Image.Image) -> bool:
+    """True si la imagen no es (casi) negra."""
+    pixeles = np.asarray(imagen.convert("RGB"), dtype=np.uint8)
+    return int(pixeles.max()) > 8
+
+
 def valida(datos: bytes) -> bool:
     """True si la respuesta trae imagen de verdad.
 
@@ -104,10 +110,9 @@ def valida(datos: bytes) -> bool:
         return False
     try:
         with Image.open(io.BytesIO(datos)) as imagen:
-            pixeles = np.asarray(imagen.convert("RGB"), dtype=np.uint8)
+            return _tiene_dato(imagen)
     except Exception:
         return False
-    return int(pixeles.max()) > 8
 
 
 def caja_globo(centro_lon: float) -> list[float]:
