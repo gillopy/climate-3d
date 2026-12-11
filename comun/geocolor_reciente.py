@@ -1,9 +1,11 @@
 """Resolución de los slots GeoColor más nuevos ya publicados en NASA GIBS.
 
 GIBS no expone un "último" consultable: para un instante sin gránulo contesta
-200 con una imagen negra. Este módulo camina hacia atrás pidiendo una miniatura
-(64x64) y valida que tenga color, igual que `descargar/geocolor.valida`, pero sin
-traer `requests` (el `.venv` de la API no lo tiene).
+200 con una imagen negra. Este módulo arranca en el presente y camina hacia atrás
+pidiendo una miniatura (64x64), validando que tenga color, igual que
+`descargar/geocolor.valida`, pero sin traer `requests` (el `.venv` de la API no
+lo tiene). No se asume una latencia fija: GIBS a veces publica con más de una
+hora de atraso, así que el retroceso es el que manda.
 
 Solo stdlib + Pillow, que ya está en los dos entornos.
 """
@@ -23,7 +25,6 @@ CAPAS = {
 }
 
 PASO = 10                        # minutos entre gránulos
-MARGEN = timedelta(minutes=40)   # latencia típica de GIBS
 INTENTOS = 36                    # 6 h hacia atrás
 
 #: Caja sobre Sudamérica (sur, oeste, norte, este): GeoColor la cubre de día y de
@@ -65,7 +66,10 @@ def ultimos_slots(sat: str, n: int, ahora: datetime | None = None,
     if n <= 0:
         return []
     capa = CAPAS.get(sat.upper(), CAPAS["G19"])
-    t = piso_slot((ahora or datetime.now(timezone.utc).replace(tzinfo=None)) - MARGEN, paso)
+    # Sin margen fijo: se empieza por el slot más cercano al presente y se
+    # retrocede hasta el primero que GIBS ya tenga publicado. Es una miniatura
+    # de 64x64 por sonda, así que probar unos slots de más no cuesta nada.
+    t = piso_slot(ahora or datetime.now(timezone.utc).replace(tzinfo=None), paso)
     ultimo: datetime | None = None
     for _ in range(intentos):
         if _valido(t, capa):
