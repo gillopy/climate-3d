@@ -2750,6 +2750,7 @@ _PRODUCTOS_NISAR = (
     "incendio",
     "fusion",
     "inundacion",
+    "s2_agua",
     "sme2",
     "gunw",
     "descarga",
@@ -2840,6 +2841,92 @@ def _plan_inundacion_sentinel1(params: dict[str, Any], work: Path) -> Plan:
     return Plan(pasos=[render])
 
 
+def _s2_instante(item_id: str, fecha: str | None = None) -> str:
+    """Instante comparable de una escena Sentinel-2 (``AAAAMMDDTHHMMSS``).
+
+    Los ids de Earth Search solo traen la fecha; si el visor manda el
+    ``datetime`` ISO del item se usa ese para ordenar dos pasadas del mismo dia.
+    """
+    if fecha:
+        digitos = re.sub(r"\D", "", str(fecha))
+        if len(digitos) >= 8:
+            return digitos[:14].ljust(14, "0")
+    encontrado = re.search(r"_(20\d{6})_", item_id or "")
+    if encontrado:
+        return encontrado.group(1) + "000000"
+    encontrado = re.search(r"(\d{8})T(\d{6})", item_id or "")
+    if encontrado:
+        return encontrado.group(1) + encontrado.group(2)
+    return ""
+
+
+def _plan_sentinel2_agua(params: dict[str, Any], work: Path) -> Plan:
+    """Plan de agua óptica Sentinel-2 L2A/L1C: sin gránulo NISAR ni descarga.
+
+    El script resuelve los items por id en Earth Search y lee B03/B08 al correr.
+    """
+    bbox = str(params.get("bbox") or "").strip()
+    try:
+        oeste, sur, este, norte = [float(valor) for valor in bbox.split(",")]
+    except (AttributeError, ValueError) as exc:
+        raise ValueError("La caja debe ser oeste,sur,este,norte") from exc
+    if not (-180 <= oeste < este <= 180 and -90 <= sur < norte <= 90):
+        raise ValueError("La caja esta fuera de rango o invertida.")
+
+    nivel = str(params.get("s2_nivel") or "L2A").strip().upper()
+    if nivel not in ("L2A", "L1C"):
+        raise ValueError(f"Nivel Sentinel-2 desconocido: {nivel}. Usa L2A o L1C.")
+    antes_id = _nisar_nombre(str(params.get("s2_antes") or "").strip(), "s2_antes")
+    despues_id = _nisar_nombre(str(params.get("s2_despues") or "").strip(), "s2_despues")
+    if antes_id == despues_id:
+        raise ValueError("La fecha anterior de Sentinel-2 no puede ser la misma.")
+    i_antes = _s2_instante(antes_id, params.get("s2_antes_fecha"))
+    i_despues = _s2_instante(despues_id, params.get("s2_despues_fecha"))
+    if i_antes and i_despues and i_antes >= i_despues:
+        raise ValueError(
+            "La escena anterior de Sentinel-2 tiene que ser mas vieja que la "
+            f"posterior: llego antes={i_antes} y despues={i_despues}."
+        )
+
+    crudo = params.get("s2_umbral", "auto")
+    if isinstance(crudo, str) and crudo.strip().lower() in ("auto", ""):
+        umbral = "auto"
+    else:
+        try:
+            valor = float(crudo)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("El umbral Sentinel-2 debe ser 'auto' o un numero.") from exc
+        if not (-1.0 <= valor <= 1.0):
+            raise ValueError("El umbral Sentinel-2 debe estar entre -1 y 1.")
+        umbral = f"{valor:g}"
+    try:
+        min_px = max(1, min(int(params.get("s2_min_px", 100)), 10000))
+    except (TypeError, ValueError):
+        min_px = 100
+    try:
+        px = max(800, min(int(params.get("px", 1600)), 2400))
+    except (TypeError, ValueError):
+        px = 1600
+    bbox_final = f"{oeste:g},{sur:g},{este:g},{norte:g}"
+    render = Step(
+        kind="render",
+        label=f"agua optica Sentinel-2 {nivel} a {px} px",
+        script="prototipos/s2_agua.py",
+        args=[
+            "--nivel", nivel,
+            "--antes", antes_id,
+            "--despues", despues_id,
+            "--bbox", bbox_final,
+            "--px", str(px),
+            "--umbral", umbral,
+            "--min-px", str(min_px),
+            "--out", str(work / "s2_agua.png"),
+        ],
+        expected=12,
+    )
+    return Plan(pasos=[render])
+
+
 def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     """Plan del visor: descarga la/s escena/s y corre el producto elegido.
 
@@ -2853,6 +2940,10 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     # Sentinel-1 no usa ningun granulo NISAR: su plan resuelve los items por STAC.
     if producto == "inundacion" and str(params.get("fuente") or "").lower() == "sentinel1":
         return _plan_inundacion_sentinel1(params, work)
+
+    # Agua optica Sentinel-2 L2A/L1C: tampoco usa granulo NISAR ni Earthdata.
+    if producto == "s2_agua":
+        return _plan_sentinel2_agua(params, work)
 
     nivel = str(params.get("nivel") or "GCOV").strip().upper()
     if producto == "sme2":
