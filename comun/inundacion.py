@@ -515,49 +515,113 @@ def poligonos(mascara: np.ndarray, transform, crs: str, simplificar: float = 2.0
 
 
 def preparar_geometrias(geometrias):
-    """Geometrías válidas y no vacías (repara las inválidas con ``make_valid``)."""
+    """Geometrías válidas y no vacías (repara las inválidas con ``make_valid``).
+
+    Se procesa sobre el arreglo completo: con 200 mil huellas, un ``is_valid`` por
+    geometría en Python cuesta minutos.
+    """
     import shapely
 
-    salida = []
-    for geom in geometrias:
-        if geom is None or geom.is_empty:
-            continue
-        if not geom.is_valid:
-            geom = shapely.make_valid(geom)
-            if geom.geom_type == "GeometryCollection":
-                geom = max(
-                    (parte for parte in geom.geoms if not parte.is_empty),
-                    key=lambda parte: parte.area,
-                    default=None,
-                )
-            if geom is None or geom.is_empty:
-                continue
-        salida.append(geom)
+    if len(geometrias) == 0:
+        return []
+    arreglo = np.asarray([geom for geom in geometrias if geom is not None], dtype=object)
+    if arreglo.size == 0:
+        return []
+    validas = shapely.is_valid(arreglo)
+    if not validas.all():
+        arreglo[~validas] = shapely.make_valid(arreglo[~validas])
+    conserva = ~shapely.is_empty(arreglo)
+    return list(arreglo[conserva])
+
+
+def reproyectar(geometrias, transformador):
+    """Reproyecta un arreglo de geometrías con un ``pyproj.Transformer``.
+
+    ``shapely.ops.transform`` quedó deprecado en Shapely 2.1; ``shapely.transform``
+    recibe las coordenadas de **todas** las geometrías de una vez, que es lo que
+    hace usable la exposición con 200 mil huellas.
+    """
+    import shapely
+
+    arreglo = np.asarray(geometrias, dtype=object)
+    if arreglo.size == 0:
+        return arreglo
+
+    def _funcion(coordenadas):
+        x, y = transformador.transform(coordenadas[:, 0], coordenadas[:, 1])
+        return np.column_stack([x, y])
+
+    return shapely.transform(arreglo, _funcion)
+
+
+def candidatos_por_raster(geometrias, mascara: np.ndarray, transform,
+                          margen_px: int = 1) -> np.ndarray:
+    """Edificios cuya caja de píxeles toca la máscara del raster.
+
+    Es el prefiltro que evita intersectar 240 mil huellas contra una capa de
+    inundación: la imagen integral de la máscara responde por caja en O(1), y sólo
+    los candidatos pagan la intersección exacta. Un edificio puede quedar como
+    candidato sin tocar la capa (un píxel en su patio), pero su área de solape da
+    cero: no cambia el resultado.
+    """
+    import shapely
+
+    arreglo = np.asarray(geometrias, dtype=object)
+    salida = np.zeros(arreglo.size, dtype=bool)
+    if arreglo.size == 0:
+        return salida
+    m = np.asarray(mascara, dtype=bool)
+    if not m.any():
+        return salida
+    alto, ancho = m.shape
+    integral = np.pad(m.astype("int32").cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    limites = shapely.bounds(arreglo)  # (n, 4): minx, miny, maxx, maxy
+    inversa = ~transform
+    columnas_a, filas_a = inversa * (limites[:, 0], limites[:, 3])
+    columnas_b, filas_b = inversa * (limites[:, 2], limites[:, 1])
+    columnas0 = np.floor(np.minimum(columnas_a, columnas_b)).astype("int64") - margen_px
+    columnas1 = np.ceil(np.maximum(columnas_a, columnas_b)).astype("int64") + margen_px
+    filas0 = np.floor(np.minimum(filas_a, filas_b)).astype("int64") - margen_px
+    filas1 = np.ceil(np.maximum(filas_a, filas_b)).astype("int64") + margen_px
+    np.clip(columnas0, 0, ancho - 1, out=columnas0)
+    np.clip(columnas1, 0, ancho - 1, out=columnas1)
+    np.clip(filas0, 0, alto - 1, out=filas0)
+    np.clip(filas1, 0, alto - 1, out=filas1)
+    cuentas = (
+        integral[filas1 + 1, columnas1 + 1]
+        - integral[filas0, columnas1 + 1]
+        - integral[filas1 + 1, columnas0]
+        + integral[filas0, columnas0]
+    )
+    salida[cuentas > 0] = True
     return salida
 
 
 def solapamiento_por_area(edificios, capa) -> np.ndarray:
     """Área de cada edificio cubierta por los polígonos de ``capa`` (m²).
 
-    Los polígonos de una capa vectorizada no se solapan entre sí, así que sumar
-    las intersecciones es exacto. ``STRtree`` evita el producto cartesiano.
+    Las capas vectorizadas de una máscara no se solapan entre sí, así que la unión
+    de los polígonos suma exacto y equivale a intersectar uno por uno. Unir y
+    preparar la geometría evita el árbol espacial con millones de pares borde-malla
+    que hacía tardar minutos una caja urbana: se consulta una vez qué edificios
+    tocan la capa y sólo esos se intersectan.
     """
-    import numpy as np
     import shapely
 
     salida = np.zeros(len(edificios), dtype="float64")
     if len(edificios) == 0 or len(capa) == 0:
         return salida
-    capa = np.asarray(capa, dtype=object)
-    arbol = shapely.STRtree(capa)
-    izquierda, derecha = arbol.query(np.asarray(edificios, dtype=object),
-                                     predicate="intersects")
-    if izquierda.size == 0:
+    arreglo = np.asarray(edificios, dtype=object)
+    union = shapely.union_all(np.asarray(capa, dtype=object))
+    if union is None or union.is_empty:
         return salida
-    areas = shapely.area(shapely.intersection(
-        np.asarray(edificios, dtype=object)[izquierda], capa[derecha]
-    ))
-    np.add.at(salida, izquierda, areas)
+    shapely.prepare(union)
+    toca = shapely.intersects(arreglo, union)
+    indices = np.flatnonzero(toca)
+    if indices.size == 0:
+        return salida
+    areas = shapely.area(shapely.intersection(arreglo[indices], union))
+    np.add.at(salida, indices, areas)
     return salida
 
 

@@ -270,6 +270,49 @@ class Exposicion(unittest.TestCase):
         self.assertAlmostEqual(float(area[0]), 50.0, places=6)
         self.assertAlmostEqual(float(fc.fraccion(area, [100.0])[0]), 0.5, places=6)
 
+    def test_solapamiento_suma_las_partes_no_solapadas(self):
+        from shapely.geometry import box
+
+        edificio = box(0.0, 0.0, 10.0, 10.0)   # 100 m2, cruza dos capas
+        capa = [box(0.0, 0.0, 6.0, 10.0), box(6.0, 0.0, 10.0, 10.0)]
+        area = fc.solapamiento_por_area([edificio], capa)
+        self.assertAlmostEqual(float(area[0]), 100.0, places=6)
+
+    def test_solapamiento_ignora_edificios_lejos_de_la_capa(self):
+        from shapely.geometry import box
+
+        capa = [box(0.0, 0.0, 1.0, 1.0)]
+        area = fc.solapamiento_por_area([box(50.0, 50.0, 51.0, 51.0)], capa)
+        self.assertEqual(area.tolist(), [0.0])
+
+    def test_prefiltro_por_imagen_integral_encuentra_la_caja_de_pixeles(self):
+        from rasterio.transform import from_origin
+
+        transform = from_origin(500000.0, 7000000.0, 10.0, 10.0)
+        mascara = np.zeros((20, 20), dtype=bool)
+        mascara[5:10, 5:10] = True
+        from shapely.geometry import box
+
+        edificios = [
+            box(500050.0, 6999920.0, 500060.0, 6999930.0),  # dentro
+            box(500200.0, 6999800.0, 500210.0, 6999810.0),  # lejos
+        ]
+        candidatos = fc.candidatos_por_raster(edificios, mascara, transform)
+        self.assertEqual(candidatos.tolist(), [True, False])
+
+    def test_prefiltro_sin_mascara_no_elige_nadie(self):
+        from rasterio.transform import from_origin
+
+        transform = from_origin(500000.0, 7000000.0, 10.0, 10.0)
+        from shapely.geometry import box
+
+        vacia = np.zeros((10, 10), dtype=bool)
+        self.assertEqual(
+            fc.candidatos_por_raster([box(500000, 6999900, 500010, 6999910)],
+                                     vacia, transform).tolist(),
+            [False],
+        )
+
     def test_solapamiento_sin_capa_es_cero(self):
         from shapely.geometry import box
 
