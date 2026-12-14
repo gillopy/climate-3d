@@ -125,6 +125,7 @@ export interface EscenaSentinel1 {
   orbita: string | null;
   polarizaciones: string[];
   angulo_incidencia: number | null;
+  footprint: [number, number][];
 }
 
 export interface TimelineSentinel1 {

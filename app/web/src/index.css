@@ -4922,6 +4922,44 @@ form,
   pointer-events: all;
 }
 
+/* Globo de una huella Sentinel-1 RTC: elegir la fecha como antes o después. */
+.nisar__s1-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 170px;
+  color: #0b1420;
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.nisar__s1-pop span {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.nisar__s1-pop-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.nisar__s1-pop-btns button {
+  flex: 1;
+  padding: 4px 6px;
+  border: 1px solid rgba(11, 20, 32, 0.25);
+  border-radius: 5px;
+  background: rgba(11, 20, 32, 0.06);
+  color: #0b1420;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.nisar__s1-pop-btns button:hover {
+  background: rgba(11, 20, 32, 0.14);
+}
+
 /* --- Capas ambientales (WDPA, LandMark, RESOLVE) sobre el mapa NISAR --- */
 .capas-amb__wrap {
   position: relative;

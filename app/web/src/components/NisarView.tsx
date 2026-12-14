@@ -31,6 +31,10 @@ const CENTRO_PARAGUAY: L.LatLngTuple = [-23.4, -58.4];
 const COLOR = "#c084fc";
 const COLOR_SEL = "#e9d5ff";
 const COLOR_PARAGUAY = "#38bdf8";
+//: Sentinel-1 RTC usa verde/ámbar/cian para no confundirse con las huellas NISAR.
+const COLOR_S1 = "#34d399";
+const COLOR_S1_ANTES = "#facc15";
+const COLOR_S1_DESPUES = "#22d3ee";
 //: La caja de selección va en ámbar: no se confunde con las huellas ASF.
 const COLOR_CAJA = "#f5a524";
 const STORAGE_NISAR = "climate3d:nisar:config";
@@ -180,6 +184,7 @@ export function NisarView() {
   const capaBaseRef = useRef<L.LayerGroup | null>(null);
   const bordesRef = useRef<L.LayerGroup | null>(null);
   const huellasRef = useRef<L.LayerGroup | null>(null);
+  const s1HuellasRef = useRef<L.LayerGroup | null>(null);
   const cajaLayerRef = useRef<L.Rectangle | null>(null);
   const esquinasRef = useRef<L.LayerGroup | null>(null);
   const borradorRef = useRef<L.Rectangle | null>(null);
@@ -345,6 +350,7 @@ export function NisarView() {
     capaBaseRef.current = L.layerGroup().addTo(mapa);
     bordesRef.current = L.layerGroup();
     huellasRef.current = L.layerGroup().addTo(mapa);
+    s1HuellasRef.current = L.layerGroup().addTo(mapa);
     esquinasRef.current = L.layerGroup().addTo(mapa);
     mapaRef.current = mapa;
     setMapaVivo(mapa);
@@ -372,6 +378,7 @@ export function NisarView() {
       capaBaseRef.current = null;
       bordesRef.current = null;
       huellasRef.current = null;
+      s1HuellasRef.current = null;
       esquinasRef.current = null;
       cajaLayerRef.current = null;
       borradorRef.current = null;
@@ -761,6 +768,98 @@ export function NisarView() {
       poligono.addTo(capa);
     }
   }, [resultado, seleccion, hoverGranuloId, dibujando, elegirGranulo]);
+
+  // Huellas de las escenas Sentinel-1 RTC disponibles para la caja dibujada.
+  // El clic abre un globo para usar esa fecha como anterior o posterior, igual
+  // que en NISAR se elige un gránulo haciendo clic en su cuadro.
+  useEffect(() => {
+    const capa = s1HuellasRef.current;
+    if (!capa) return;
+    capa.clearLayers();
+    if (
+      producto !== "inundacion" ||
+      fuenteInundacion !== "sentinel1" ||
+      s1Escenas.length === 0
+    ) {
+      return;
+    }
+    const marcar = (id: string, rol: "antes" | "despues") => {
+      if (rol === "antes") {
+        if (id === s1Despues) setS1Despues(s1Antes);
+        setS1Antes(id);
+      } else {
+        if (id === s1Antes) setS1Antes(s1Despues);
+        setS1Despues(id);
+      }
+    };
+    for (const escena of s1Escenas) {
+      if (!escena.footprint || escena.footprint.length < 3) continue;
+      const esAntes = escena.id === s1Antes;
+      const esDespues = escena.id === s1Despues;
+      const activo = esAntes || esDespues;
+      const puntos = escena.footprint.map(
+        ([lon, lat]) => [lat, lon] as L.LatLngTuple,
+      );
+      const poligono = L.polygon(puntos, {
+        interactive: !dibujando,
+        color: esDespues
+          ? COLOR_S1_DESPUES
+          : esAntes
+            ? COLOR_S1_ANTES
+            : COLOR_S1,
+        weight: activo ? 3 : 1.3,
+        opacity: activo ? 1 : 0.85,
+        fill: true,
+        fillOpacity: activo ? 0.06 : 0,
+        className: "nisar__huella",
+      });
+      if (!dibujando) {
+        const etiqueta = [
+          "Sentinel-1 RTC",
+          escena.plataforma || "",
+          escena.orbita || "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        poligono.bindPopup(
+          `<div class="nisar__s1-pop">
+            <strong>${escena.fecha}</strong>
+            <span>${etiqueta}</span>
+            <div class="nisar__s1-pop-btns">
+              <button type="button" data-s1="antes">Usar como anterior</button>
+              <button type="button" data-s1="despues">Usar como posterior</button>
+            </div>
+          </div>`,
+          { closeButton: false, autoPan: true },
+        );
+        poligono.on("popupopen", (evento) => {
+          const nodo = (evento as L.PopupEvent).popup.getElement();
+          if (!nodo) return;
+          nodo.querySelectorAll<HTMLButtonElement>("button[data-s1]").forEach((boton) => {
+            boton.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              marcar(escena.id, boton.dataset.s1 === "antes" ? "antes" : "despues");
+              (evento as L.PopupEvent).popup.close();
+            });
+          });
+        });
+      }
+      poligono.bindTooltip(
+        `${fechaCorta(escena.datetime)} · ${escena.plataforma || "Sentinel-1"}${
+          escena.orbita ? ` · ${escena.orbita}` : ""
+        }${esAntes ? " · anterior" : esDespues ? " · posterior" : ""}`,
+        { sticky: true },
+      );
+      poligono.addTo(capa);
+    }
+  }, [
+    producto,
+    fuenteInundacion,
+    s1Escenas,
+    s1Antes,
+    s1Despues,
+    dibujando,
+  ]);
 
   // El job de descarga+render se sigue por SSE, igual que la consola.
   const trabajoId = trabajo?.id ?? null;

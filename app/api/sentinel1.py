@@ -38,6 +38,7 @@ class EscenaS1(BaseModel):
     orbita: str | None = None
     polarizaciones: list[str] = Field(default_factory=list)
     angulo_incidencia: float | None = None
+    footprint: list[list[float]] = Field(default_factory=list)
 
 
 class TimelineS1(BaseModel):
@@ -105,6 +106,11 @@ def _escena(fila: dict) -> EscenaS1:
         orbita=fila.get("orbita"),
         polarizaciones=[str(v) for v in (fila.get("direccion") or [])],
         angulo_incidencia=fila.get("angulo_incidencia"),
+        footprint=[
+            [float(punto[0]), float(punto[1])]
+            for punto in (fila.get("footprint") or [])
+            if isinstance(punto, (list, tuple)) and len(punto) >= 2
+        ],
     )
 
 

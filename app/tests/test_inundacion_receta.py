@@ -178,6 +178,34 @@ class ApiSentinel1(unittest.TestCase):
         self.assertEqual(cuerpo["escenas"][0]["id"], S1_DESPUES)
         self.assertEqual(cuerpo["escenas"][0]["fecha"], "2026-12-12")
 
+    def test_timeline_devuelve_la_huella_de_cada_escena(self):
+        fila = {
+            **self.FILA,
+            "footprint": [[-58.1, -25.8], [-57.5, -25.8], [-57.5, -25.2], [-58.1, -25.2], [-58.1, -25.8]],
+        }
+        with patch.object(sentinel1.sentinel1_rtc, "disponible", return_value=(True, "")), \
+                patch.object(sentinel1.sentinel1_rtc, "buscar", return_value=[fila]):
+            respuesta = self.cliente.get(
+                "/api/sentinel1/timeline",
+                params={"bbox": CAJA, "start": "2026-11-01", "end": "2026-12-14"},
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        huella = respuesta.json()["escenas"][0]["footprint"]
+        self.assertEqual(len(huella), 5)
+        self.assertEqual(huella[0], [-58.1, -25.8])
+
+    def test_huella_elige_el_poligono_mas_grande_del_multipoligono(self):
+        geometria = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [[[-58.0, -26.0], [-57.9, -26.0], [-57.9, -25.9], [-58.0, -26.0]]],
+                [[[-58.0, -27.0], [-56.0, -27.0], [-56.0, -25.0], [-58.0, -25.0], [-58.0, -27.0]]],
+            ],
+        }
+        anillo = sentinel1.sentinel1_rtc._anillo_exterior(geometria)
+        self.assertEqual(len(anillo), 5)
+        self.assertEqual(anillo[0], [-58.0, -27.0])
+
     def test_timeline_valida_la_caja(self):
         respuesta = self.cliente.get(
             "/api/sentinel1/timeline", params={"bbox": "1,2,3"}

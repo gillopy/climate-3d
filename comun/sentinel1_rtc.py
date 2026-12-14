@@ -49,12 +49,35 @@ def _catalogo():
     return Client.open(STAC)
 
 
+def _anillo_exterior(geometria: dict | None) -> list[list[float]]:
+    """Contorno [lon, lat] del item STAC, para dibujar la huella en el mapa."""
+    if not isinstance(geometria, dict):
+        return []
+    tipo = geometria.get("type")
+    coords = geometria.get("coordinates")
+    if not coords:
+        return []
+    if tipo == "Polygon":
+        anillo = coords[0]
+    elif tipo == "MultiPolygon":
+        # El trozo más grande es el que mejor representa la escena.
+        anillo = max((p[0] for p in coords if p and p[0]), key=len, default=[])
+    else:
+        return []
+    salida: list[list[float]] = []
+    for punto in anillo:
+        if isinstance(punto, (list, tuple)) and len(punto) >= 2:
+            salida.append([float(punto[0]), float(punto[1])])
+    return salida
+
+
 def buscar(bounds: tuple[float, float, float, float], desde: str, hasta: str,
            max_items: int = 60) -> list[dict]:
     """Items RTC que cruzan la caja entre ``desde`` y ``hasta`` (ISO, inclusive).
 
     Devuelve los campos que necesita el visor para ofrecer fechas: id, instante,
-    plataforma, órbita y polarizaciones. Ordenados por fecha.
+    plataforma, órbita, polarizaciones y el contorno de la huella en grados.
+    Ordenados por fecha.
     """
     ok, motivo = disponible()
     if not ok:
@@ -78,6 +101,7 @@ def buscar(bounds: tuple[float, float, float, float], desde: str, hasta: str,
                 "orbita": propiedades.get("sat:orbit_state"),
                 "direccion": propiedades.get("sar:polarizations") or [],
                 "angulo_incidencia": propiedades.get("view:incidence_angle"),
+                "footprint": _anillo_exterior(getattr(item, "geometry", None)),
             }
         )
     salida.sort(key=lambda fila: fila["datetime"])
