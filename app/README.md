@@ -994,7 +994,13 @@ El job `nisar_render` despacha por `producto`:
   antes/después/nueva/perdida. El visor suma el panel **Sentinel-2 · agua
   óptica** (independiente de la escena NISAR): colección, huellas de tiles en
   el mapa con clic para elegir anterior/posterior, fechas, umbral y min px;
-  endpoints `GET /api/sentinel2/timeline`.
+  endpoints `GET /api/sentinel2/timeline` y `GET /api/sentinel2/scene`.
+  **Fechas antiguas:** tanto Sentinel-1 como Sentinel-2 tienen su propia
+  ventana de catálogo (desde/hasta, hasta 10 años en el backend) separada de la
+  ventana NISAR, y en Sentinel-2 los campos «Elegir día (anterior/posterior)»
+  resuelven la pasada más cercana a un día cualquiera con `GET
+  /api/sentinel2/scene` (±20 días), así que se puede ir hasta el inicio del
+  archivo (2014 para S1, 2015 para S2) sin consultar una ventana gigante.
 
 **Niveles:** los productos actuales usan **GCOV**. GSLC, GUNW y SME2 se pueden
 buscar y descargar, pero su render (coherencia, deformación, humedad) queda para

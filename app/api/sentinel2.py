@@ -21,8 +21,8 @@ if str(RAIZ_REPO) not in sys.path:
 
 from comun import sentinel2_agua  # noqa: E402
 
-MAX_DIAS = 400
-MAX_RESULTADOS = 200
+MAX_DIAS = 3650
+MAX_RESULTADOS = 1000
 #: Caja máxima (grados por lado) para consultar el catálogo de Sentinel-2.
 MAX_LADO = 5.0
 
@@ -183,3 +183,49 @@ def timeline(
         motivo=motivo,
         escenas=escenas,
     )
+
+
+@router.get("/scene", response_model=EscenaS2)
+def escena(
+    bbox: str,
+    date: str,
+    nivel: str = Query("L2A", description="L2A (S2_SR) o L1C (S2)"),
+    radio_dias: int = Query(15, ge=0, le=31),
+) -> EscenaS2:
+    """Pasada Sentinel-2 más cercana a ``date`` para la caja (±radio_dias)."""
+    oeste, sur, este, norte = _caja(bbox)
+    dia = _fecha(date, datetime.now(timezone.utc).date())
+    try:
+        nivel_norm = sentinel2_agua.normalizar_nivel(nivel)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    disponible, motivo = sentinel2_agua.disponible()
+    if not disponible:
+        raise HTTPException(status_code=503, detail=motivo)
+    desde = dia - timedelta(days=int(radio_dias))
+    hasta = dia + timedelta(days=int(radio_dias))
+    try:
+        filas = sentinel2_agua.buscar(
+            (oeste, sur, este, norte),
+            desde.isoformat(),
+            hasta.isoformat(),
+            nivel_norm,
+            200,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502,
+            detail=f"no se pudo consultar Sentinel-2: {type(exc).__name__}: {exc}",
+        ) from exc
+    if not filas:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No hay Sentinel-2 {nivel_norm} cerca del {dia.isoformat()} "
+            f"(±{int(radio_dias)} dias) para esa caja.",
+        )
+    pasadas = sentinel2_agua.agrupar(filas)
+    pasadas.sort(key=lambda fila: abs(
+        (datetime.fromisoformat(str(fila["datetime"]).replace("Z", "+00:00")).date()
+         - dia).days
+    ) if fila.get("datetime") else 99)
+    return _escena(pasadas[0])

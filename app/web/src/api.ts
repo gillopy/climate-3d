@@ -153,7 +153,7 @@ export function getSentinel1Timeline(
   start: string,
   end: string,
 ): Promise<TimelineSentinel1> {
-  const query = new URLSearchParams({ bbox, start, end, max: "120" });
+  const query = new URLSearchParams({ bbox, start, end, max: "500" });
   return fetch(`/api/sentinel1/timeline?${query}`).then((r) =>
     leer<TimelineSentinel1>(r),
   );
@@ -196,9 +196,26 @@ export function getSentinel2Timeline(
   end: string,
   nivel: "L2A" | "L1C",
 ): Promise<TimelineSentinel2> {
-  const query = new URLSearchParams({ bbox, start, end, nivel, max: "120" });
+  const query = new URLSearchParams({ bbox, start, end, nivel, max: "1000" });
   return fetch(`/api/sentinel2/timeline?${query}`).then((r) =>
     leer<TimelineSentinel2>(r),
+  );
+}
+
+export function getSentinel2Scene(
+  bbox: string,
+  date: string,
+  nivel: "L2A" | "L1C",
+  radioDias = 15,
+): Promise<EscenaSentinel2> {
+  const query = new URLSearchParams({
+    bbox,
+    date,
+    nivel,
+    radio_dias: String(radioDias),
+  });
+  return fetch(`/api/sentinel2/scene?${query}`).then((r) =>
+    leer<EscenaSentinel2>(r),
   );
 }
 

@@ -24,8 +24,8 @@ if str(RAIZ_REPO) not in sys.path:
 
 from comun import sentinel1_rtc  # noqa: E402
 
-MAX_DIAS = 400
-MAX_RESULTADOS = 200
+MAX_DIAS = 3650
+MAX_RESULTADOS = 600
 #: Caja máxima (grados por lado) para consultar el catálogo de Sentinel-1.
 MAX_LADO = 5.0
 
@@ -185,7 +185,7 @@ def timeline(
 
 
 @router.get("/scene", response_model=EscenaS1)
-def escena(bbox: str, date: str, radio_dias: int = Query(0, ge=0, le=7)) -> EscenaS1:
+def escena(bbox: str, date: str, radio_dias: int = Query(0, ge=0, le=31)) -> EscenaS1:
     """Item RTC más cercano a ``date`` para la caja (0 días = mismo día)."""
     oeste, sur, este, norte = _caja(bbox)
     dia = _fecha(date, datetime.now(timezone.utc).date())

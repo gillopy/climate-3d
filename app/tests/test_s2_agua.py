@@ -310,6 +310,52 @@ class ApiSentinel2(unittest.TestCase):
         self.assertEqual(respuesta.json()["nivel"], "L1C")
         self.assertEqual(buscar.call_args[0][3], "L1C")
 
+    def test_timeline_acepta_ventanas_de_varios_anios(self):
+        with patch.object(sentinel2.sentinel2_agua, "disponible", return_value=(True, "")), \
+                patch.object(sentinel2.sentinel2_agua, "buscar", return_value=[]):
+            respuesta = self.cliente.get(
+                "/api/sentinel2/timeline",
+                params={"bbox": CAJA, "start": "2019-01-01", "end": "2026-12-14",
+                        "nivel": "L2A"},
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json()["start"], "2019-01-01")
+
+    def test_scene_devuelve_la_pasada_mas_cercana_a_la_fecha(self):
+        fila_lejos = {
+            **self.FILA_A,
+            "id": "S2B_21JVM_20200104_0_L2A",
+            "datetime": "2020-01-04T13:59:45+00:00",
+            "fecha": "2020-01-04",
+            "pasada": "p1",
+        }
+        fila_cerca = {
+            **self.FILA_A,
+            "id": "S2B_21JVM_20200108_0_L2A",
+            "datetime": "2020-01-08T13:59:45+00:00",
+            "fecha": "2020-01-08",
+            "pasada": "p2",
+        }
+        with patch.object(sentinel2.sentinel2_agua, "disponible", return_value=(True, "")), \
+                patch.object(sentinel2.sentinel2_agua, "buscar",
+                             return_value=[fila_lejos, fila_cerca]):
+            respuesta = self.cliente.get(
+                "/api/sentinel2/scene",
+                params={"bbox": CAJA, "date": "2020-01-09", "nivel": "L1C",
+                        "radio_dias": 20},
+            )
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(respuesta.json()["fecha"], "2020-01-08")
+
+    def test_scene_404_si_no_hay_pasada_cerca(self):
+        with patch.object(sentinel2.sentinel2_agua, "disponible", return_value=(True, "")), \
+                patch.object(sentinel2.sentinel2_agua, "buscar", return_value=[]):
+            respuesta = self.cliente.get(
+                "/api/sentinel2/scene",
+                params={"bbox": CAJA, "date": "2020-01-09"},
+            )
+        self.assertEqual(respuesta.status_code, 404)
+
     def test_timeline_valida_caja_y_nivel(self):
         respuesta = self.cliente.get(
             "/api/sentinel2/timeline", params={"bbox": "1,2,3", "nivel": "L2A"}

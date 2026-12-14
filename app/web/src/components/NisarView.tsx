@@ -6,6 +6,7 @@ import {
   cancelJob,
   createJob,
   getSentinel1Timeline,
+  getSentinel2Scene,
   getSentinel2Timeline,
   subscribeJob,
 } from "../api";
@@ -287,9 +288,14 @@ export function NisarView() {
   const [s1Despues, setS1Despues] = useState("");
   const [cargandoS1, setCargandoS1] = useState(false);
   const [avisoS1, setAvisoS1] = useState<string | null>(null);
+  // Ventanas propias de cada catálogo Sentinel: se pueden llevar años atrás.
+  const [s1Desde, setS1Desde] = useState(() => hoyISO(180));
+  const [s1Hasta, setS1Hasta] = useState(() => hoyISO());
   // Sentinel-2 L2A/L1C: consulta independiente de la escena NISAR.
   const [s2Nivel, setS2Nivel] = useState<"L2A" | "L1C">("L2A");
   const [s2Activo, setS2Activo] = useState(true);
+  const [s2Desde, setS2Desde] = useState(() => hoyISO(60));
+  const [s2Hasta, setS2Hasta] = useState(() => hoyISO());
   const [s2Escenas, setS2Escenas] = useState<EscenaSentinel2[]>([]);
   const [s2Antes, setS2Antes] = useState("");
   const [s2Despues, setS2Despues] = useState("");
@@ -698,12 +704,17 @@ export function NisarView() {
       return;
     }
     let vigente = true;
+    if (!s1Desde || !s1Hasta || s1Hasta < s1Desde) {
+      setAvisoS1("La fecha desde de Sentinel-1 tiene que ser anterior a hasta.");
+      setCargandoS1(false);
+      return;
+    }
     setCargandoS1(true);
     setAvisoS1(null);
     getSentinel1Timeline(
       `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
-      hoyISO(180),
-      hoyISO(),
+      s1Desde,
+      s1Hasta,
     )
       .then((datos) => {
         if (!vigente) return;
@@ -748,7 +759,16 @@ export function NisarView() {
     return () => {
       vigente = false;
     };
-  }, [producto, fuenteInundacion, caja?.oeste, caja?.sur, caja?.este, caja?.norte]);
+  }, [
+    producto,
+    fuenteInundacion,
+    caja?.oeste,
+    caja?.sur,
+    caja?.este,
+    caja?.norte,
+    s1Desde,
+    s1Hasta,
+  ]);
 
   // Fechas Sentinel-2 L2A/L1C para la caja: no depende de la escena NISAR ni
   // de credenciales. El catálogo devuelve pasadas agrupadas con sus tiles.
@@ -758,12 +778,17 @@ export function NisarView() {
       return;
     }
     let vigente = true;
+    if (!s2Desde || !s2Hasta || s2Hasta < s2Desde) {
+      setS2Aviso("La fecha desde de Sentinel-2 tiene que ser anterior a hasta.");
+      setS2Cargando(false);
+      return;
+    }
     setS2Cargando(true);
     setS2Aviso(null);
     getSentinel2Timeline(
       `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
-      desde,
-      hasta,
+      s2Desde,
+      s2Hasta,
       s2Nivel,
     )
       .then((datos) => {
@@ -818,7 +843,16 @@ export function NisarView() {
     return () => {
       vigente = false;
     };
-  }, [s2Activo, s2Nivel, caja?.oeste, caja?.sur, caja?.este, caja?.norte, desde, hasta]);
+  }, [
+    s2Activo,
+    s2Nivel,
+    caja?.oeste,
+    caja?.sur,
+    caja?.este,
+    caja?.norte,
+    s2Desde,
+    s2Hasta,
+  ]);
 
   // Huellas de los granulos encontrados (interactivas salvo mientras se dibuja una caja).
   useEffect(() => {
@@ -1514,6 +1548,40 @@ export function NisarView() {
       setError(
         exc instanceof Error ? exc.message : "No se pudo crear el trabajo NISAR.",
       );
+    }
+  }
+
+  async function resolverS2Dia(dia: string, rol: "antes" | "despues") {
+    if (!caja) {
+      setError("Dibujá una caja para resolver una fecha Sentinel-2.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return;
+    setS2Cargando(true);
+    setS2Aviso(null);
+    try {
+      const escena = await getSentinel2Scene(
+        `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
+        dia,
+        s2Nivel,
+        20,
+      );
+      setS2Escenas((previo) => {
+        if (previo.some((item) => item.id === escena.id)) return previo;
+        return [...previo, escena].sort((a, b) =>
+          a.datetime.localeCompare(b.datetime),
+        );
+      });
+      if (rol === "antes") setS2Antes(escena.id);
+      else setS2Despues(escena.id);
+    } catch (exc) {
+      setS2Aviso(
+        exc instanceof Error
+          ? exc.message
+          : "No se pudo resolver una escena Sentinel-2 para ese día.",
+      );
+    } finally {
+      setS2Cargando(false);
     }
   }
 
@@ -2568,6 +2636,26 @@ export function NisarView() {
                         </label>
                         {fuenteInundacion === "sentinel1" ? (
                           <>
+                            <label>
+                              Sentinel-1: catálogo desde
+                              <input
+                                type="date"
+                                min="2014-10-03"
+                                max={hoyISO()}
+                                value={s1Desde}
+                                onChange={(evento) => setS1Desde(evento.target.value)}
+                              />
+                            </label>
+                            <label>
+                              Sentinel-1: catálogo hasta
+                              <input
+                                type="date"
+                                min="2014-10-03"
+                                max={hoyISO()}
+                                value={s1Hasta}
+                                onChange={(evento) => setS1Hasta(evento.target.value)}
+                              />
+                            </label>
                             <label className="nisar__ancho">
                               Sentinel-1: fecha anterior
                               <select
@@ -3304,6 +3392,26 @@ export function NisarView() {
                   </option>
                 </select>
               </label>
+              <label>
+                Sentinel-2: catálogo desde
+                <input
+                  type="date"
+                  min="2015-06-23"
+                  max={hoyISO()}
+                  value={s2Desde}
+                  onChange={(evento) => setS2Desde(evento.target.value)}
+                />
+              </label>
+              <label>
+                Sentinel-2: catálogo hasta
+                <input
+                  type="date"
+                  min="2015-06-23"
+                  max={hoyISO()}
+                  value={s2Hasta}
+                  onChange={(evento) => setS2Hasta(evento.target.value)}
+                />
+              </label>
               <label className="nisar__ancho">
                 Sentinel-2: fecha anterior
                 <select
@@ -3322,6 +3430,18 @@ export function NisarView() {
                   ))}
                 </select>
               </label>
+              <label>
+                Elegir día (anterior)
+                <input
+                  type="date"
+                  min="2015-06-23"
+                  max={hoyISO()}
+                  value={s2Escenas.find((escena) => escena.id === s2Antes)?.fecha ?? ""}
+                  onChange={(evento) =>
+                    void resolverS2Dia(evento.target.value, "antes")
+                  }
+                />
+              </label>
               <label className="nisar__ancho">
                 Sentinel-2: fecha posterior
                 <select
@@ -3339,6 +3459,20 @@ export function NisarView() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label>
+                Elegir día (posterior)
+                <input
+                  type="date"
+                  min="2015-06-23"
+                  max={hoyISO()}
+                  value={
+                    s2Escenas.find((escena) => escena.id === s2Despues)?.fecha ?? ""
+                  }
+                  onChange={(evento) =>
+                    void resolverS2Dia(evento.target.value, "despues")
+                  }
+                />
               </label>
               <label>
                 Umbral NDWI
@@ -3387,7 +3521,9 @@ export function NisarView() {
           {s2Activo && s2Escenas.length > 0 ? (
             <p className="nisar__estado">
               {s2Escenas.length} pasada(s) Sentinel-2 {s2Nivel} para la caja.
-              Clic en un cuadro del mapa para elegir la fecha.
+              Clic en un cuadro del mapa para elegir la fecha, o usá «Elegir día»
+              para ir a fechas antiguas fuera de la ventana (el catálogo llega
+              hasta 2015).
             </p>
           ) : null}
           <div className="nisar__acciones">
