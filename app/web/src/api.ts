@@ -117,6 +117,14 @@ export function earthdataCookiesClear(): Promise<{ ok: boolean; message: string 
 }
 
 // Sentinel-1 RTC: fechas disponibles por caja para el subproducto de inundación.
+export interface SliceSentinel1 {
+  id: string;
+  datetime: string;
+  slice_number: number | null;
+  slice_total: number | null;
+  footprint: [number, number][];
+}
+
 export interface EscenaSentinel1 {
   id: string;
   datetime: string;
@@ -126,6 +134,8 @@ export interface EscenaSentinel1 {
   polarizaciones: string[];
   angulo_incidencia: number | null;
   footprint: [number, number][];
+  ids: string[];
+  slices: SliceSentinel1[];
 }
 
 export interface TimelineSentinel1 {

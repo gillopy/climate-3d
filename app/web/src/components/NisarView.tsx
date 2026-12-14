@@ -793,64 +793,91 @@ export function NisarView() {
       }
     };
     for (const escena of s1Escenas) {
-      if (!escena.footprint || escena.footprint.length < 3) continue;
       const esAntes = escena.id === s1Antes;
       const esDespues = escena.id === s1Despues;
       const activo = esAntes || esDespues;
-      const puntos = escena.footprint.map(
-        ([lon, lat]) => [lat, lon] as L.LatLngTuple,
-      );
-      const poligono = L.polygon(puntos, {
-        interactive: !dibujando,
-        color: esDespues
-          ? COLOR_S1_DESPUES
-          : esAntes
-            ? COLOR_S1_ANTES
-            : COLOR_S1,
-        weight: activo ? 3 : 1.3,
-        opacity: activo ? 1 : 0.85,
-        fill: true,
-        fillOpacity: activo ? 0.06 : 0,
-        className: "nisar__huella",
-      });
-      if (!dibujando) {
-        const etiqueta = [
-          "Sentinel-1 RTC",
-          escena.plataforma || "",
-          escena.orbita || "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        poligono.bindPopup(
-          `<div class="nisar__s1-pop">
-            <strong>${escena.fecha}</strong>
-            <span>${etiqueta}</span>
-            <div class="nisar__s1-pop-btns">
-              <button type="button" data-s1="antes">Usar como anterior</button>
-              <button type="button" data-s1="despues">Usar como posterior</button>
-            </div>
-          </div>`,
-          { closeButton: false, autoPan: true },
+      // Una pasada puede traer varios cortes si la caja cruza la costura:
+      // se dibuja el cuadro de cada corte y el clic elige la pasada completa.
+      const trozos =
+        escena.slices && escena.slices.length > 0
+          ? escena.slices
+          : [
+              {
+                id: escena.id,
+                datetime: escena.datetime,
+                slice_number: null as number | null,
+                slice_total: null as number | null,
+                footprint: escena.footprint,
+              },
+            ];
+      for (const trozo of trozos) {
+        if (!trozo.footprint || trozo.footprint.length < 3) continue;
+        const puntos = trozo.footprint.map(
+          ([lon, lat]) => [lat, lon] as L.LatLngTuple,
         );
-        poligono.on("popupopen", (evento) => {
-          const nodo = (evento as L.PopupEvent).popup.getElement();
-          if (!nodo) return;
-          nodo.querySelectorAll<HTMLButtonElement>("button[data-s1]").forEach((boton) => {
-            boton.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              marcar(escena.id, boton.dataset.s1 === "antes" ? "antes" : "despues");
-              (evento as L.PopupEvent).popup.close();
-            });
-          });
+        const poligono = L.polygon(puntos, {
+          interactive: !dibujando,
+          color: esDespues
+            ? COLOR_S1_DESPUES
+            : esAntes
+              ? COLOR_S1_ANTES
+              : COLOR_S1,
+          weight: activo ? 3 : 1.3,
+          opacity: activo ? 1 : 0.85,
+          fill: true,
+          fillOpacity: activo ? 0.06 : 0,
+          className: "nisar__huella",
         });
+        const corte =
+          trozo.slice_number !== null && trozo.slice_total !== null
+            ? ` · corte ${trozo.slice_number}/${trozo.slice_total}`
+            : "";
+        if (!dibujando) {
+          const etiqueta = [
+            "Sentinel-1 RTC",
+            escena.plataforma || "",
+            escena.orbita || "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          poligono.bindPopup(
+            `<div class="nisar__s1-pop">
+              <strong>${escena.fecha}</strong>
+              <span>${etiqueta}${corte}</span>
+              <div class="nisar__s1-pop-btns">
+                <button type="button" data-s1="antes">Usar como anterior</button>
+                <button type="button" data-s1="despues">Usar como posterior</button>
+              </div>
+            </div>`,
+            { closeButton: false, autoPan: true },
+          );
+          poligono.on("popupopen", (evento) => {
+            const nodo = (evento as L.PopupEvent).popup.getElement();
+            if (!nodo) return;
+            nodo
+              .querySelectorAll<HTMLButtonElement>("button[data-s1]")
+              .forEach((boton) => {
+                boton.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  marcar(
+                    escena.id,
+                    boton.dataset.s1 === "antes" ? "antes" : "despues",
+                  );
+                  (evento as L.PopupEvent).popup.close();
+                });
+              });
+          });
+        }
+        poligono.bindTooltip(
+          `${fechaCorta(trozo.datetime || escena.datetime)} · ${
+            escena.plataforma || "Sentinel-1"
+          }${escena.orbita ? ` · ${escena.orbita}` : ""}${corte}${
+            esAntes ? " · anterior" : esDespues ? " · posterior" : ""
+          }`,
+          { sticky: true },
+        );
+        poligono.addTo(capa);
       }
-      poligono.bindTooltip(
-        `${fechaCorta(escena.datetime)} · ${escena.plataforma || "Sentinel-1"}${
-          escena.orbita ? ` · ${escena.orbita}` : ""
-        }${esAntes ? " · anterior" : esDespues ? " · posterior" : ""}`,
-        { sticky: true },
-      );
-      poligono.addTo(capa);
     }
   }, [
     producto,
@@ -2300,6 +2327,9 @@ export function NisarView() {
                                     {escena.fecha}
                                     {escena.plataforma ? ` · ${escena.plataforma}` : ""}
                                     {escena.orbita ? ` · ${escena.orbita}` : ""}
+                                    {escena.slices.length > 1
+                                      ? ` · ${escena.slices.length} cortes`
+                                      : ""}
                                   </option>
                                 ))}
                               </select>
@@ -2316,6 +2346,9 @@ export function NisarView() {
                                     {escena.fecha}
                                     {escena.plataforma ? ` · ${escena.plataforma}` : ""}
                                     {escena.orbita ? ` · ${escena.orbita}` : ""}
+                                    {escena.slices.length > 1
+                                      ? ` · ${escena.slices.length} cortes`
+                                      : ""}
                                   </option>
                                 ))}
                               </select>

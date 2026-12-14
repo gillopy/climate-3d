@@ -30,6 +30,20 @@ MAX_RESULTADOS = 200
 MAX_LADO = 5.0
 
 
+class SliceS1(BaseModel):
+    """Un recorte (slice) de una adquisición Sentinel-1 RTC.
+
+    Una pasada llega partida en cortes contiguos; si la caja cruza la costura
+    entre dos, ambos se leen y se mosaiquean en una sola imagen.
+    """
+
+    id: str
+    datetime: str = ""
+    slice_number: int | None = None
+    slice_total: int | None = None
+    footprint: list[list[float]] = Field(default_factory=list)
+
+
 class EscenaS1(BaseModel):
     id: str
     datetime: str
@@ -39,6 +53,8 @@ class EscenaS1(BaseModel):
     polarizaciones: list[str] = Field(default_factory=list)
     angulo_incidencia: float | None = None
     footprint: list[list[float]] = Field(default_factory=list)
+    ids: list[str] = Field(default_factory=list)
+    slices: list[SliceS1] = Field(default_factory=list)
 
 
 class TimelineS1(BaseModel):
@@ -97,7 +113,25 @@ def _ventana(inicio: str | None, fin: str | None) -> tuple[date, date]:
     return desde, hasta
 
 
+def _anillo(puntos) -> list[list[float]]:
+    return [
+        [float(punto[0]), float(punto[1])]
+        for punto in (puntos or [])
+        if isinstance(punto, (list, tuple)) and len(punto) >= 2
+    ]
+
+
 def _escena(fila: dict) -> EscenaS1:
+    slices = [
+        SliceS1(
+            id=str(trozo.get("id") or ""),
+            datetime=str(trozo.get("datetime") or ""),
+            slice_number=trozo.get("slice_number"),
+            slice_total=trozo.get("slice_total"),
+            footprint=_anillo(trozo.get("footprint")),
+        )
+        for trozo in (fila.get("slices") or [])
+    ]
     return EscenaS1(
         id=str(fila.get("id") or ""),
         datetime=str(fila.get("datetime") or ""),
@@ -106,11 +140,9 @@ def _escena(fila: dict) -> EscenaS1:
         orbita=fila.get("orbita"),
         polarizaciones=[str(v) for v in (fila.get("direccion") or [])],
         angulo_incidencia=fila.get("angulo_incidencia"),
-        footprint=[
-            [float(punto[0]), float(punto[1])]
-            for punto in (fila.get("footprint") or [])
-            if isinstance(punto, (list, tuple)) and len(punto) >= 2
-        ],
+        footprint=_anillo(fila.get("footprint")),
+        ids=[str(v) for v in (fila.get("ids") or [])],
+        slices=slices,
     )
 
 
@@ -130,7 +162,7 @@ def timeline(
             filas = sentinel1_rtc.buscar(
                 (oeste, sur, este, norte), desde.isoformat(), hasta.isoformat(), max
             )
-            escenas = [_escena(fila) for fila in filas]
+            escenas = [_escena(fila) for fila in sentinel1_rtc.agrupar(filas)]
         except Exception as exc:  # noqa: BLE001 - la causa se informa, no se inventa
             return TimelineS1(
                 bbox=[oeste, sur, este, norte],
@@ -176,8 +208,9 @@ def escena(bbox: str, date: str, radio_dias: int = Query(0, ge=0, le=7)) -> Esce
             status_code=404,
             detail=f"No hay Sentinel-1 RTC el {dia.isoformat()} para esa caja.",
         )
-    filas.sort(key=lambda fila: abs(
+    pasadas = sentinel1_rtc.agrupar(filas)
+    pasadas.sort(key=lambda fila: abs(
         (datetime.fromisoformat(str(fila["datetime"]).replace("Z", "+00:00")).date()
          - dia).days
     ) if fila.get("datetime") else 99)
-    return _escena(filas[0])
+    return _escena(pasadas[0])

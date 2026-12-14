@@ -967,7 +967,11 @@ El job `nisar_render` despacha por `producto`:
   mismo track/frame/colección, con descarga reanudable) o **Sentinel-1 RTC**
   (dos fechas de Copernicus/Planetary Computer, `colección sentinel-1-rtc`,
   assets VV/VH en potencia lineal, elegidas por id; el script firma los assets
-  al correr). **Edificios deducidos sólo dentro de la caja dibujada**: el índice
+  al correr). Una pasada RTC viene partida en cortes (`s1:slice_number`): si la
+  caja cruza la costura entre dos, la API agrupa los cortes por pasada
+  (`datatake`) y el lector descarga todos los que tocan la caja y los
+  mosaiquea en una sola imagen; el mapa dibuja el cuadro de cada corte.
+  **Edificios deducidos sólo dentro de la caja dibujada**: el índice
   de tiles S2 de Open Buildings se filtra por intersección con la caja y cada
   tile se cachea en `<datos>/.media/edificios`; una caja mayor a
   `CLIMATE3D_OB_MAX_KM2` (5000 km² por defecto) no intenta bajar tiles y sigue

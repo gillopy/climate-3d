@@ -206,6 +206,52 @@ class ApiSentinel1(unittest.TestCase):
         self.assertEqual(len(anillo), 5)
         self.assertEqual(anillo[0], [-58.0, -27.0])
 
+    def test_agrupar_junta_los_cortes_de_una_misma_pasada(self):
+        fila_a = {
+            **self.FILA,
+            "id": "S1C_IW_GRDH_1SDV_20261207T091135_20261207T091200_010666_015558_rtc",
+            "datetime": "2026-12-07T09:11:48+00:00",
+            "fecha": "2026-12-07",
+            "pasada": "sentinel-1c:87384",
+            "slice_number": 5,
+            "slice_total": 16,
+            "footprint": [[-58.0, -25.7], [-55.2, -25.7], [-55.2, -23.6], [-58.0, -23.6], [-58.0, -25.7]],
+            "direccion": ["VV"],
+        }
+        fila_b = {
+            **fila_a,
+            "id": "S1C_IW_GRDH_1SDV_20261207T091200_20261207T091225_010666_015558_rtc",
+            "datetime": "2026-12-07T09:12:13+00:00",
+            "slice_number": 6,
+            "footprint": [[-58.4, -27.2], [-55.6, -27.2], [-55.6, -25.1], [-58.4, -25.1], [-58.4, -27.2]],
+            "direccion": ["VV", "VH"],
+        }
+        escenas = sentinel1.sentinel1_rtc.agrupar([fila_b, fila_a])
+        self.assertEqual(len(escenas), 1)
+        escena = escenas[0]
+        self.assertEqual(escena["id"], fila_a["id"])
+        self.assertEqual(escena["ids"], [fila_a["id"], fila_b["id"]])
+        self.assertEqual([s["slice_number"] for s in escena["slices"]], [5, 6])
+        self.assertEqual(len(escena["slices"][0]["footprint"]), 5)
+        self.assertEqual(escena["direccion"], ["VV", "VH"])
+
+    def test_agrupar_separa_dos_pasadas_del_mismo_dia(self):
+        fila_a = {**self.FILA, "id": "A", "pasada": "p1", "datetime": "2026-12-07T09:00:00+00:00"}
+        fila_b = {**self.FILA, "id": "B", "pasada": "p2", "datetime": "2026-12-07T21:00:00+00:00"}
+        escenas = sentinel1.sentinel1_rtc.agrupar([fila_b, fila_a])
+        self.assertEqual([e["id"] for e in escenas], ["A", "B"])
+
+    def test_combinar_promedia_solapes_y_rellena_huecos(self):
+        import numpy as np
+
+        a = np.array([[1.0, np.nan], [2.0, np.nan]], dtype="float32")
+        b = np.array([[np.nan, 3.0], [4.0, np.nan]], dtype="float32")
+        salida = sentinel1.sentinel1_rtc._combinar([a, b])
+        self.assertAlmostEqual(float(salida[0, 0]), 1.0, places=5)
+        self.assertAlmostEqual(float(salida[1, 0]), 3.0, places=5)
+        self.assertAlmostEqual(float(salida[0, 1]), 3.0, places=5)
+        self.assertTrue(np.isnan(salida[1, 1]))
+
     def test_timeline_valida_la_caja(self):
         respuesta = self.cliente.get(
             "/api/sentinel1/timeline", params={"bbox": "1,2,3"}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from copy import deepcopy
+from datetime import timedelta
 
 import numpy as np
 
@@ -71,13 +72,118 @@ def _anillo_exterior(geometria: dict | None) -> list[list[float]]:
     return salida
 
 
+def _entero(valor) -> int | None:
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clave_pasada(item) -> str:
+    """Agrupa los recortes (slices) de una misma adquisición.
+
+    Una escena Sentinel-1 RTC llega partida en ``s1:total_slices`` cortes a lo
+    largo de la órbita. Dos cortes contiguos comparten ``s1:datatake_id``; si
+    falta, el par de números de órbita del id los identifica.
+    """
+    propiedades = item.properties or {}
+    plataforma = str(propiedades.get("platform") or "")
+    datatake = propiedades.get("s1:datatake_id")
+    if datatake:
+        return f"{plataforma}:{datatake}"
+    partes = str(item.id).split("_")
+    if len(partes) >= 9:
+        return f"{plataforma}:{partes[6]}:{partes[7]}"
+    return f"{plataforma}:{item.id}"
+
+
+def _fila(item) -> dict:
+    propiedades = item.properties or {}
+    return {
+        "id": item.id,
+        "datetime": (item.datetime.isoformat() if item.datetime else ""),
+        "fecha": (item.datetime.strftime("%Y-%m-%d") if item.datetime else ""),
+        "plataforma": str(propiedades.get("platform") or ""),
+        "orbita": propiedades.get("sat:orbit_state"),
+        "direccion": propiedades.get("sar:polarizations") or [],
+        "angulo_incidencia": propiedades.get("view:incidence_angle"),
+        "footprint": _anillo_exterior(getattr(item, "geometry", None)),
+        "pasada": _clave_pasada(item),
+        "slice_number": _entero(propiedades.get("s1:slice_number")),
+        "slice_total": _entero(propiedades.get("s1:total_slices")),
+    }
+
+
+def agrupar(filas: list[dict]) -> list[dict]:
+    """Junta los recortes de una misma pasada en una escena para el visor.
+
+    Una fecha puede traer dos o más cortes cuando la caja cruza la costura
+    entre slices. Para elegir fecha y comparar tienen que viajar todos juntos:
+    la receta recibe el id representativo y el lector expande la pasada.
+    """
+    grupos: dict[str, list[dict]] = {}
+    for fila in filas:
+        clave = str(fila.get("pasada") or fila.get("id") or "")
+        grupos.setdefault(clave, []).append(fila)
+    escenas: list[dict] = []
+    for miembros in grupos.values():
+        miembros.sort(
+            key=lambda f: (
+                f.get("slice_number")
+                if isinstance(f.get("slice_number"), int)
+                else 0,
+                str(f.get("datetime") or ""),
+            )
+        )
+        primero = miembros[0]
+        polarizaciones: list[str] = []
+        for miembro in miembros:
+            for valor in miembro.get("direccion") or []:
+                if valor not in polarizaciones:
+                    polarizaciones.append(valor)
+        angulo = next(
+            (
+                m.get("angulo_incidencia")
+                for m in miembros
+                if m.get("angulo_incidencia") is not None
+            ),
+            None,
+        )
+        slices = [
+            {
+                "id": str(m.get("id") or ""),
+                "datetime": str(m.get("datetime") or ""),
+                "slice_number": m.get("slice_number"),
+                "slice_total": m.get("slice_total"),
+                "footprint": m.get("footprint") or [],
+            }
+            for m in miembros
+        ]
+        escenas.append(
+            {
+                "id": str(primero.get("id") or ""),
+                "ids": [trozo["id"] for trozo in slices],
+                "datetime": min(str(m.get("datetime") or "") for m in miembros),
+                "fecha": str(primero.get("fecha") or ""),
+                "plataforma": str(primero.get("plataforma") or ""),
+                "orbita": primero.get("orbita"),
+                "direccion": polarizaciones,
+                "angulo_incidencia": angulo,
+                "footprint": primero.get("footprint") or [],
+                "slices": slices,
+            }
+        )
+    escenas.sort(key=lambda e: e["datetime"])
+    return escenas
+
+
 def buscar(bounds: tuple[float, float, float, float], desde: str, hasta: str,
            max_items: int = 60) -> list[dict]:
     """Items RTC que cruzan la caja entre ``desde`` y ``hasta`` (ISO, inclusive).
 
     Devuelve los campos que necesita el visor para ofrecer fechas: id, instante,
-    plataforma, órbita, polarizaciones y el contorno de la huella en grados.
-    Ordenados por fecha.
+    plataforma, órbita, polarizaciones, el contorno de la huella en grados y la
+    clave de pasada con su número de corte. Ordenados por fecha.
     """
     ok, motivo = disponible()
     if not ok:
@@ -89,21 +195,7 @@ def buscar(bounds: tuple[float, float, float, float], desde: str, hasta: str,
         datetime=f"{desde[:10]}/{hasta[:10]}",
         max_items=max(1, int(max_items)),
     )
-    salida = []
-    for item in busqueda.items():
-        propiedades = item.properties or {}
-        salida.append(
-            {
-                "id": item.id,
-                "datetime": (item.datetime.isoformat() if item.datetime else ""),
-                "fecha": (item.datetime.strftime("%Y-%m-%d") if item.datetime else ""),
-                "plataforma": str(propiedades.get("platform") or ""),
-                "orbita": propiedades.get("sat:orbit_state"),
-                "direccion": propiedades.get("sar:polarizations") or [],
-                "angulo_incidencia": propiedades.get("view:incidence_angle"),
-                "footprint": _anillo_exterior(getattr(item, "geometry", None)),
-            }
-        )
+    salida = [_fila(item) for item in busqueda.items()]
     salida.sort(key=lambda fila: fila["datetime"])
     return salida
 
@@ -186,21 +278,80 @@ def _leer_banda(item, banda: str, bounds, destino_shape, destino_transform,
     return destino.astype("float32")
 
 
+def _combinar(lecturas: list[np.ndarray]) -> np.ndarray:
+    """Mosaico de lecturas en la misma grilla: promedio donde se solapan.
+
+    Los cortes contiguos de una pasada se tocan con un pequeño traslape; se
+    promedian los píxeles cubiertos por más de uno y se rellenan los huecos.
+    """
+    if not lecturas:
+        return np.full((0, 0), np.nan, dtype="float32")
+    suma = np.zeros(lecturas[0].shape, dtype="float64")
+    cuenta = np.zeros(lecturas[0].shape, dtype="int32")
+    for lectura in lecturas:
+        valido = np.isfinite(lectura) & (lectura > 0)
+        suma[valido] += lectura[valido]
+        cuenta[valido] += 1
+    salida = np.full(lecturas[0].shape, np.nan, dtype="float32")
+    con_dato = cuenta > 0
+    salida[con_dato] = (suma[con_dato] / cuenta[con_dato]).astype("float32")
+    return salida
+
+
+def _pasada(item, bounds: tuple[float, float, float, float]) -> list:
+    """Todos los recortes de la misma adquisición que tocan la caja.
+
+    Si la caja cruza la costura entre dos slices, el item elegido solo cubre
+    una parte: se juntan los hermanos del mismo ``datatake`` para armar una
+    sola imagen. Si la consulta al catálogo falla, degrada al item pedido.
+    """
+    items = [item]
+    momento = getattr(item, "datetime", None)
+    if momento is not None:
+        clave = _clave_pasada(item)
+        desde = (momento - timedelta(days=1)).date().isoformat()
+        hasta = (momento + timedelta(days=1)).date().isoformat()
+        try:
+            catalogo = _catalogo()
+            busqueda = catalogo.search(
+                collections=[COLECCION],
+                bbox=[float(v) for v in bounds],
+                datetime=f"{desde}/{hasta}",
+                max_items=200,
+            )
+            for otro in busqueda.items():
+                if otro.id == item.id:
+                    continue
+                if _clave_pasada(otro) == clave:
+                    items.append(otro)
+        except Exception:  # noqa: BLE001 - sin catálogo queda el item elegido
+            pass
+
+    def clave_orden(otro):
+        numero = _entero((otro.properties or {}).get("s1:slice_number"))
+        instante = otro.datetime.isoformat() if otro.datetime else ""
+        return (numero if numero is not None else 0, instante)
+
+    items.sort(key=clave_orden)
+    return items
+
+
 def leer_par(
     antes_id: str,
     despues_id: str,
     bounds: tuple[float, float, float, float],
     px: int = 2400,
 ) -> dict:
-    """Lee el par RTC en una grilla común (la del "después", en su UTM).
+    """Lee el par RTC en una grilla común que cubre toda la caja.
 
-    Devuelve ``{"antes": {"vv","vh"}, "despues": {...}, "transform", "crs",
-    "shape", "meta"}`` en potencia lineal. El "antes" se reproyecta a la grilla
-    del "después": dos pasadas pueden ser recortes contiguos del mismo pase.
+    Cada fecha expande su pasada: si la caja cruza dos slices de la misma
+    adquisición se leen los dos y se mosaiquean. La grilla destino se arma
+    desde la caja en la UTM del "después", así ambos lados comparten píxel.
     """
     import planetary_computer as pc
     import rasterio
     from affine import Affine
+    from rasterio.warp import transform_bounds
 
     antes = por_id(antes_id)
     despues = por_id(despues_id)
@@ -209,41 +360,74 @@ def leer_par(
     if despues is None:
         raise RuntimeError(f"Sentinel-1 RTC: no existe el item {despues_id}")
 
-    firmado = pc.sign(deepcopy(despues))
+    items_antes = _pasada(antes, bounds)
+    items_despues = _pasada(despues, bounds)
+
+    firmado = pc.sign(deepcopy(items_despues[0]))
     if "vh" not in firmado.assets:
-        raise RuntimeError(f"el item {despues_id} no trae VH")
+        raise RuntimeError(f"el item {items_despues[0].id} no trae VH")
     with rasterio.Env(**_ENTORNO_COG):
         with rasterio.open(firmado.assets["vh"].href) as src:
-            ventana = _ventana(src, bounds)
-            if ventana is None:
-                raise RuntimeError("La caja no intersecta la escena Sentinel-1 RTC.")
-            escala = max(1, int(math.ceil(max(ventana.width, ventana.height)
-                                          / max(1.0, float(px) * 1.5))))
-            ancho = max(1, int(round(ventana.width / escala)))
-            alto = max(1, int(round(ventana.height / escala)))
-            transform = src.window_transform(ventana) * Affine.scale(
-                ventana.width / ancho, ventana.height / alto
-            )
             crs = src.crs
+            mpp = abs(float(src.transform.a)) or abs(float(src.transform.e))
+            if mpp <= 0:
+                mpp = 10.0
+            xmin, ymin, xmax, ymax = transform_bounds(
+                "EPSG:4326", crs, *[float(v) for v in bounds], densify_pts=21
+            )
+            ancho_nativo = max(1.0, (xmax - xmin) / mpp)
+            alto_nativo = max(1.0, (ymax - ymin) / mpp)
+            escala = max(
+                1,
+                int(
+                    math.ceil(
+                        max(ancho_nativo, alto_nativo) / max(1.0, float(px) * 1.5)
+                    )
+                ),
+            )
+            ancho = max(1, int(round(ancho_nativo / escala)))
+            alto = max(1, int(round(alto_nativo / escala)))
+            transform = Affine.translation(xmin, ymax) * Affine.scale(
+                (xmax - xmin) / ancho, -(ymax - ymin) / alto
+            )
+
+    def leer_lado(items):
+        return {
+            banda: _combinar(
+                [
+                    _leer_banda(
+                        item, banda, bounds, (alto, ancho), transform, crs
+                    )
+                    for item in items
+                ]
+            )
+            for banda in ASSETS
+        }
 
     lectura = {
-        "antes": {
-            banda: _leer_banda(antes, banda, bounds, (alto, ancho), transform, crs)
-            for banda in ASSETS
-        },
-        "despues": {
-            banda: _leer_banda(despues, banda, bounds, (alto, ancho), transform, crs)
-            for banda in ASSETS
-        },
+        "antes": leer_lado(items_antes),
+        "despues": leer_lado(items_despues),
         "transform": transform,
         "crs": str(crs),
         "shape": (alto, ancho),
         "meta": {
             "fuente": "Sentinel-1 RTC (Copernicus, Planetary Computer)",
-            "antes": {"id": antes.id, "datetime": antes.datetime.isoformat()
-                      if antes.datetime else ""},
-            "despues": {"id": despues.id, "datetime": despues.datetime.isoformat()
-                        if despues.datetime else ""},
+            "antes": {
+                "id": antes.id,
+                "ids": [item.id for item in items_antes],
+                "datetime": antes.datetime.isoformat() if antes.datetime else "",
+            },
+            "despues": {
+                "id": despues.id,
+                "ids": [item.id for item in items_despues],
+                "datetime": despues.datetime.isoformat()
+                if despues.datetime
+                else "",
+            },
+            "recortes": {
+                "antes": len(items_antes),
+                "despues": len(items_despues),
+            },
             "mpp": round(abs(float(transform.a)), 3),
         },
     }
