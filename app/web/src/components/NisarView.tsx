@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
 
-import { cancelJob, createJob, subscribeJob } from "../api";
+import { cancelJob, createJob, getSentinel1Timeline, subscribeJob } from "../api";
+import type { EscenaSentinel1 } from "../api";
 import {
   getLocalScenes,
   getNisarCatalog,
@@ -260,6 +261,18 @@ export function NisarView() {
   const [modoGeo, setModoGeo] = useState("db");
   const [hhMax, setHhMax] = useState("-20");
   const [hvMax, setHvMax] = useState("-25");
+  // Inundación: fuente del par, subida del agua, edificios y DEM.
+  const [fuenteInundacion, setFuenteInundacion] = useState<"nisar" | "sentinel1">(
+    "nisar",
+  );
+  const [subida, setSubida] = useState("4.6");
+  const [edificiosOb, setEdificiosOb] = useState(true);
+  const [sinDem, setSinDem] = useState(false);
+  const [s1Escenas, setS1Escenas] = useState<EscenaSentinel1[]>([]);
+  const [s1Antes, setS1Antes] = useState("");
+  const [s1Despues, setS1Despues] = useState("");
+  const [cargandoS1, setCargandoS1] = useState(false);
+  const [avisoS1, setAvisoS1] = useState<string | null>(null);
   const [firms, setFirms] = useState(true);
   const [dias, setDias] = useState("15");
   const [nubes, setNubes] = useState("40");
@@ -648,6 +661,65 @@ export function NisarView() {
   useEffect(() => {
     if (caja) void buscar(caja);
   }, [caja, buscar]);
+
+  // Fechas de Sentinel-1 RTC para la caja, sólo cuando el producto de inundación
+  // usa esa fuente. La consulta no baja imágenes: lista el catálogo.
+  useEffect(() => {
+    if (producto !== "inundacion" || fuenteInundacion !== "sentinel1" || !caja) {
+      return;
+    }
+    let vigente = true;
+    setCargandoS1(true);
+    setAvisoS1(null);
+    getSentinel1Timeline(
+      `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
+      hoyISO(180),
+      hoyISO(),
+    )
+      .then((datos) => {
+        if (!vigente) return;
+        if (!datos.disponible) {
+          setS1Escenas([]);
+          setAvisoS1(datos.motivo || "Sentinel-1 RTC no está disponible.");
+          return;
+        }
+        setS1Escenas(datos.escenas);
+        if (datos.escenas.length === 0) {
+          setAvisoS1(
+            datos.motivo || "Sin escenas Sentinel-1 RTC en la ventana consultada.",
+          );
+          return;
+        }
+        const ultima = datos.escenas[datos.escenas.length - 1];
+        const previa =
+          datos.escenas[datos.escenas.length - 2] ?? datos.escenas[0];
+        setS1Despues((actual) =>
+          datos.escenas.some((escena) => escena.id === actual)
+            ? actual
+            : ultima.id,
+        );
+        setS1Antes((actual) =>
+          datos.escenas.some((escena) => escena.id === actual)
+            ? actual
+            : previa.id,
+        );
+      })
+      .catch((exc) => {
+        if (!vigente) return;
+        setS1Escenas([]);
+        setAvisoS1(
+          exc instanceof Error
+            ? exc.message
+            : "No se pudo consultar Sentinel-1 RTC.",
+        );
+      })
+      .finally(() => {
+        if (vigente) setCargandoS1(false);
+      });
+    return () => {
+      vigente = false;
+    };
+  }, [producto, fuenteInundacion, caja?.oeste, caja?.sur, caja?.este, caja?.norte]);
 
   // Huellas de los granulos encontrados (interactivas salvo mientras se dibuja una caja).
   useEffect(() => {
@@ -1059,6 +1131,34 @@ export function NisarView() {
       else if (hh !== "" && Number.isFinite(Number(hh))) params.hh_max = Number(hh);
       const hv = hvMax.trim();
       if (hv !== "" && Number.isFinite(Number(hv))) params.hv_max = Number(hv);
+    } else if (producto === "inundacion") {
+      const subidaNum = Number(subida.replace(",", "."));
+      params.umbral = Number(umbral);
+      params.subida = Number.isFinite(subidaNum)
+        ? Math.min(20, Math.max(0, subidaNum))
+        : 4.6;
+      params.edificios = edificiosOb;
+      params.sin_dem = sinDem;
+      if (fuenteInundacion === "sentinel1") {
+        if (!s1Antes || !s1Despues) {
+          setError("Elegí las dos fechas de Sentinel-1 RTC para comparar.");
+          return;
+        }
+        params.fuente = "sentinel1";
+        params.s1_antes = s1Antes;
+        params.s1_despues = s1Despues;
+      } else {
+        if (!antes) {
+          setError(
+            "Elegí una fecha anterior del mismo track/frame para el par NISAR.",
+          );
+          return;
+        }
+        params.fuente = "nisar";
+        params.antes_granulo = antes.id;
+        params.antes_coleccion = antes.collection;
+        if (antes.download) params.antes_url = antes.download;
+      }
     } else if (producto === "fusion") {
       params.dias = Number(dias);
       params.nubes = Number(nubes);
@@ -1779,11 +1879,13 @@ export function NisarView() {
                             ? "Exporta la caja como GeoTIFF en el EPSG de la escena."
                             : producto === "agua"
                               ? "Máscara de agua abierta: HH y HV bajos. Reporta hectáreas y porcentaje."
-                              : producto === "incendio"
-                                ? "Cicatriz por caída de HV entre dos fechas, con focos FIRMS opcionales."
-                                : producto === "fusion"
-                                  ? "Compone Sentinel-2 L2A (NDVI sin nubes) sobre la caja y la cruza con HV. Clasificación rule-based, no un modelo entrenado."
-                                  : "Descarga la escena .h5 al almacenamiento local y recorta esta caja."}
+                              : producto === "inundacion"
+                                ? "Modelo de dos fechas: agua observada por radar, terreno bajo con DEM y edificios afectados (Open Buildings V3). Elegí la fuente del par y la subida del agua."
+                                : producto === "incendio"
+                                  ? "Cicatriz por caída de HV entre dos fechas, con focos FIRMS opcionales."
+                                  : producto === "fusion"
+                                    ? "Compone Sentinel-2 L2A (NDVI sin nubes) sobre la caja y la cruza con HV. Clasificación rule-based, no un modelo entrenado."
+                                    : "Descarga la escena .h5 al almacenamiento local y recorta esta caja."}
                     {seleccion.size_mb !== null
                       ? ` Pesa ~${seleccion.size_mb} MB.`
                       : ""}
@@ -1814,6 +1916,9 @@ export function NisarView() {
                           </optgroup>
                           <optgroup label="Hidrología & Fusión">
                             <option value="agua">Agua / inundación</option>
+                            <option value="inundacion">
+                              Inundación (agua + DEM + edificios)
+                            </option>
                             <option value="fusion">Fusión óptica (Sentinel-2)</option>
                           </optgroup>
                         </select>
@@ -1851,6 +1956,7 @@ export function NisarView() {
                   producto === "fusion" ||
                   producto === "cambio" ||
                   producto === "incendio" ||
+                  producto === "inundacion" ||
                   producto === "serie" ? (
                     <div className="nisar__stage">
                       <div className="nisar__stage-head">
@@ -1859,7 +1965,9 @@ export function NisarView() {
                             ? "Polarización & radiometría"
                             : producto === "fusion"
                               ? "Ventana óptica Sentinel-2"
-                              : "Umbrales backscatter (dB)"}
+                              : producto === "inundacion"
+                                ? "Umbral de cambio (dB)"
+                                : "Umbrales backscatter (dB)"}
                         </span>
                       </div>
                       <div className="nisar__render-ctrl">
@@ -1970,10 +2078,13 @@ export function NisarView() {
 
                         {producto === "cambio" ||
                         producto === "incendio" ||
-                        producto === "serie" ? (
+                        producto === "serie" ||
+                        producto === "inundacion" ? (
                           <>
                             <label>
-                              Umbral caída (dB)
+                              {producto === "inundacion"
+                                ? "Caída mínima del cross-pol (dB)"
+                                : "Umbral caída (dB)"}
                               <input
                                 type="number"
                                 min="0.5"
@@ -1983,17 +2094,139 @@ export function NisarView() {
                                 onChange={(evento) => setUmbral(evento.target.value)}
                               />
                             </label>
-                            <label>
-                              HV mín. bosque (dB)
-                              <input
-                                type="number"
-                                min="-30"
-                                max="0"
-                                step="0.5"
-                                value={hvMin}
-                                onChange={(evento) => setHvMin(evento.target.value)}
-                              />
+                            {producto !== "inundacion" ? (
+                              <label>
+                                HV mín. bosque (dB)
+                                <input
+                                  type="number"
+                                  min="-30"
+                                  max="0"
+                                  step="0.5"
+                                  value={hvMin}
+                                  onChange={(evento) => setHvMin(evento.target.value)}
+                                />
+                              </label>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Inundación: fuente, nivel de agua y exposición */}
+                  {producto === "inundacion" ? (
+                    <div className="nisar__stage">
+                      <div className="nisar__stage-head">
+                        <span className="nisar__stage-title">
+                          Inundación: fuente, agua y edificios
+                        </span>
+                      </div>
+                      <div className="nisar__render-ctrl">
+                        <label className="nisar__ancho">
+                          Fuente del par
+                          <select
+                            value={fuenteInundacion}
+                            onChange={(evento) =>
+                              setFuenteInundacion(
+                                evento.target.value as "nisar" | "sentinel1",
+                              )
+                            }
+                          >
+                            <option value="nisar">
+                              NISAR GCOV · esta escena y una fecha anterior
+                            </option>
+                            <option value="sentinel1">
+                              Sentinel-1 RTC · dos fechas de Copernicus
+                            </option>
+                          </select>
+                        </label>
+                        <label>
+                          Subida del agua (m)
+                          <input
+                            type="number"
+                            min="0"
+                            max="20"
+                            step="0.1"
+                            value={subida}
+                            onChange={(evento) => setSubida(evento.target.value)}
+                          />
+                        </label>
+                        <label className="nisar__ancho nisar__check-item">
+                          <input
+                            type="checkbox"
+                            checked={edificiosOb}
+                            onChange={(evento) =>
+                              setEdificiosOb(evento.target.checked)
+                            }
+                          />
+                          <span className="nisar__check-txt">
+                            <span className="nisar__check-lbl">
+                              Edificios afectados (Open Buildings V3)
+                            </span>
+                            <span
+                              className="nisar__check-help"
+                              title="Sólo huellas dentro de la caja dibujada; la primera vez baja el tile del área"
+                            >
+                              Sólo dentro de la caja dibujada. La primera vez baja
+                              el tile del área y puede tardar; después queda
+                              cacheado.
+                            </span>
+                          </span>
+                        </label>
+                        <label className="nisar__ancho nisar__check-item">
+                          <input
+                            type="checkbox"
+                            checked={sinDem}
+                            onChange={(evento) => setSinDem(evento.target.checked)}
+                          />
+                          <span className="nisar__check-txt">
+                            <span className="nisar__check-lbl">Sin DEM</span>
+                            <span className="nisar__check-help">
+                              Sólo agua observada por radar; no estima terreno
+                              susceptible.
+                            </span>
+                          </span>
+                        </label>
+                        {fuenteInundacion === "sentinel1" ? (
+                          <>
+                            <label className="nisar__ancho">
+                              Sentinel-1: fecha anterior
+                              <select
+                                value={s1Antes}
+                                onChange={(evento) => setS1Antes(evento.target.value)}
+                                disabled={s1Escenas.length === 0}
+                              >
+                                {s1Escenas.map((escena) => (
+                                  <option key={escena.id} value={escena.id}>
+                                    {escena.fecha}
+                                    {escena.plataforma ? ` · ${escena.plataforma}` : ""}
+                                    {escena.orbita ? ` · ${escena.orbita}` : ""}
+                                  </option>
+                                ))}
+                              </select>
                             </label>
+                            <label className="nisar__ancho">
+                              Sentinel-1: fecha posterior
+                              <select
+                                value={s1Despues}
+                                onChange={(evento) => setS1Despues(evento.target.value)}
+                                disabled={s1Escenas.length === 0}
+                              >
+                                {s1Escenas.map((escena) => (
+                                  <option key={escena.id} value={escena.id}>
+                                    {escena.fecha}
+                                    {escena.plataforma ? ` · ${escena.plataforma}` : ""}
+                                    {escena.orbita ? ` · ${escena.orbita}` : ""}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            {cargandoS1 ? (
+                              <p className="nisar__estado">
+                                Consultando fechas Sentinel-1 RTC en el catálogo…
+                              </p>
+                            ) : null}
+                            {avisoS1 ? <p className="nisar__aviso">{avisoS1}</p> : null}
                           </>
                         ) : null}
                       </div>
@@ -2001,7 +2234,9 @@ export function NisarView() {
                   ) : null}
 
                   {/* Referencia temporal & Corroboración óptica */}
-                  {producto === "cambio" || producto === "incendio" ? (
+                  {producto === "cambio" ||
+                  producto === "incendio" ||
+                  (producto === "inundacion" && fuenteInundacion === "nisar") ? (
                     <div className="nisar__stage">
                       <div className="nisar__stage-head">
                         <span className="nisar__stage-title">
@@ -2440,8 +2675,16 @@ export function NisarView() {
                         !caja ||
                         !esGcov ||
                         enMarcha ||
-                        !catalogo?.earthdata_configured ||
+                        (!catalogo?.earthdata_configured &&
+                          !(
+                            producto === "inundacion" &&
+                            fuenteInundacion === "sentinel1"
+                          )) ||
                         ((producto === "cambio" || producto === "incendio") && !antes) ||
+                        (producto === "inundacion" &&
+                          ((fuenteInundacion === "nisar" && !antes) ||
+                            (fuenteInundacion === "sentinel1" &&
+                              (!s1Antes || !s1Despues)))) ||
                         (producto === "serie" &&
                           (seleccion.path === null ||
                             seleccion.frame === null ||
@@ -2459,11 +2702,13 @@ export function NisarView() {
                               ? "Exportar GeoTIFF"
                               : producto === "agua"
                                 ? "Detectar agua"
-                                : producto === "incendio"
-                                  ? "Detectar cicatriz"
-                                  : producto === "fusion"
-                                    ? "Fusionar óptico"
-                                    : "Descargar y renderizar"}
+                                : producto === "inundacion"
+                                  ? "Detectar inundación"
+                                  : producto === "incendio"
+                                    ? "Detectar cicatriz"
+                                    : producto === "fusion"
+                                      ? "Fusionar óptico"
+                                      : "Descargar y renderizar"}
                     </button>
                     {enMarcha ? (
                       <button type="button" className="btn" onClick={() => void cancelarRender()}>

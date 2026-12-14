@@ -956,6 +956,24 @@ El job `nisar_render` despacha por `producto`:
   GeoTIFF de NDVI y JSON. La clasificación es rule-based (agua/bosque/cultivo/
   suelo), no un modelo entrenado. Suma `rasterio`, `pystac-client` y
   `planetary-computer` al `.venv` del repo.
+- **Inundación** (`prototipos/nisar_inundacion.py`): modelo rule-based de dos
+  fechas (antes → después) que combina umbral de cambio SAR (cross-pol, con
+  corrección de offset del par), restricción DEM Copernicus GLO-30 (elevación
+  sobre el nivel de referencia del agua y HAND para marcar terreno susceptible
+  según la subida elegida) y exposición de edificios con Google Open Buildings
+  V3. Genera un PNG de paneles (observado / susceptible / posible), GeoJSON de
+  cada capa y de los edificios afectados, y un JSON con áreas y conteos.
+  Fuentes del par: **NISAR GCOV** (escena seleccionada + una fecha anterior del
+  mismo track/frame/colección, con descarga reanudable) o **Sentinel-1 RTC**
+  (dos fechas de Copernicus/Planetary Computer, `colección sentinel-1-rtc`,
+  assets VV/VH en potencia lineal, elegidas por id; el script firma los assets
+  al correr). **Edificios deducidos sólo dentro de la caja dibujada**: el índice
+  de tiles S2 de Open Buildings se filtra por intersección con la caja y cada
+  tile se cachea en `<datos>/.media/edificios`; una caja mayor a
+  `CLIMATE3D_OB_MAX_KM2` (5000 km² por defecto) no intenta bajar tiles y sigue
+  sin edificios avisando. El DEM también se cachea por tile GLO-30. La UI expone
+  «Inundación (agua + DEM + edificios)» con fuente, subida del agua (m),
+  edificios, sin DEM y fechas de Sentinel-1 (`GET /api/sentinel1/timeline`).
 
 **Niveles:** los productos actuales usan **GCOV**. GSLC, GUNW y SME2 se pueden
 buscar y descargar, pero su render (coherencia, deformación, humedad) queda para
