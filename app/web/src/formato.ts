@@ -228,6 +228,20 @@ export function resumenStats(meta: Record<string, unknown>): StatsRow[] {
     }
   }
   agregar("EPSG", "epsg", texto);
+  // Agua óptica Sentinel-2 (s2_agua): áreas de la máscara y del cambio.
+  const km2 = (valor: unknown) =>
+    `${num(valor)} km²`;
+  agregar("Agua óptica antes", "areas_km2.agua_antes", km2);
+  agregar("Agua óptica después", "areas_km2.agua_despues", km2);
+  agregar("Agua nueva", "areas_km2.nueva", km2);
+  agregar("Agua perdida", "areas_km2.perdida", km2);
+  agregar("Agua estable", "areas_km2.estable", km2);
+  agregar("Umbral NDWI antes", "parametros.umbral_otus_antes", (valor) =>
+    Number(valor).toFixed(3),
+  );
+  agregar("Umbral NDWI después", "parametros.umbral_otus_despues", (valor) =>
+    Number(valor).toFixed(3),
+  );
   agregar("Polarización", "polarizaciones", (valor) =>
     Array.isArray(valor) ? valor.join(" · ") : String(valor),
   );

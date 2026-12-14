@@ -978,6 +978,23 @@ El job `nisar_render` despacha por `producto`:
   sin edificios avisando. El DEM también se cachea por tile GLO-30. La UI expone
   «Inundación (agua + DEM + edificios)» con fuente, subida del agua (m),
   edificios, sin DEM y fechas de Sentinel-1 (`GET /api/sentinel1/timeline`).
+- **Agua óptica Sentinel-2** (`prototipos/s2_agua.py`): consulta Sentinel-2
+  **L2A** (= `COPERNICUS/S2_SR`) y **L1C** (= `COPERNICUS/S2`) en Earth Search
+  (STAC público de AWS, sin credenciales): colecciones `sentinel-2-l2a` y
+  `sentinel-2-l1c`, bandas `green` (B03) y `nir` (B08). Una pasada se agrupa
+  por `s2:datatake_id` con todos los tiles MGRS que tocan la caja (si la caja
+  cruza dos tiles se mosaican) y se descartan reprocesamientos viejos del mismo
+  tile. Calcula `NDWI = (B03 − B08)/(B03 + B08)` en reflectancia (L2A de Earth
+  Search ya trae el offset BOA aplicado; L1C usa `DN·0.0001 − 0.1`), umbral de
+  Otsu por fecha o fijo manual, filtra componentes menores a `min_px` (default
+  100 px, como el notebook) y compara dos fechas: agua estable, nueva agua y
+  agua perdida en km². L2A excluye nubes/sombras con SCL; L1C no trae SCL. La
+  receta `nisar_render` despacha `producto=s2_agua` sin gránulo NISAR ni
+  Earthdata; salen PNG principal, PNG de paneles, JSON y GeoJSON de
+  antes/después/nueva/perdida. El visor suma el panel **Sentinel-2 · agua
+  óptica** (independiente de la escena NISAR): colección, huellas de tiles en
+  el mapa con clic para elegir anterior/posterior, fechas, umbral y min px;
+  endpoints `GET /api/sentinel2/timeline`.
 
 **Niveles:** los productos actuales usan **GCOV**. GSLC, GUNW y SME2 se pueden
 buscar y descargar, pero su render (coherencia, deformación, humedad) queda para

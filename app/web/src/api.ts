@@ -159,6 +159,49 @@ export function getSentinel1Timeline(
   );
 }
 
+// Sentinel-2 L2A/L1C: fechas y tiles para el agua óptica (B03/B08).
+export interface TileSentinel2 {
+  id: string;
+  datetime: string;
+  tile: string;
+  nube: number;
+  footprint: [number, number][];
+}
+
+export interface EscenaSentinel2 {
+  id: string;
+  datetime: string;
+  fecha: string;
+  plataforma: string;
+  nube: number;
+  footprint: [number, number][];
+  ids: string[];
+  tiles: TileSentinel2[];
+}
+
+export interface TimelineSentinel2 {
+  bbox: number[];
+  start: string;
+  end: string;
+  nivel: string;
+  total: number;
+  disponible: boolean;
+  motivo: string;
+  escenas: EscenaSentinel2[];
+}
+
+export function getSentinel2Timeline(
+  bbox: string,
+  start: string,
+  end: string,
+  nivel: "L2A" | "L1C",
+): Promise<TimelineSentinel2> {
+  const query = new URLSearchParams({ bbox, start, end, nivel, max: "120" });
+  return fetch(`/api/sentinel2/timeline?${query}`).then((r) =>
+    leer<TimelineSentinel2>(r),
+  );
+}
+
 export interface JobHandlers {
   onSnapshot?: (job: Job) => void;
   onLog?: (line: LogLine) => void;

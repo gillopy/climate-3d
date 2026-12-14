@@ -2,8 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import type { FeatureCollection } from "geojson";
 
-import { cancelJob, createJob, getSentinel1Timeline, subscribeJob } from "../api";
-import type { EscenaSentinel1 } from "../api";
+import {
+  cancelJob,
+  createJob,
+  getSentinel1Timeline,
+  getSentinel2Timeline,
+  subscribeJob,
+} from "../api";
+import type { EscenaSentinel1, EscenaSentinel2 } from "../api";
 import {
   getLocalScenes,
   getNisarCatalog,
@@ -35,6 +41,8 @@ const COLOR_PARAGUAY = "#38bdf8";
 const COLOR_S1 = "#34d399";
 const COLOR_S1_ANTES = "#facc15";
 const COLOR_S1_DESPUES = "#22d3ee";
+//: Sentinel-2 usa rosa para distinguir sus tiles de las huellas radar.
+const COLOR_S2 = "#f472b6";
 //: La caja de selección va en ámbar: no se confunde con las huellas ASF.
 const COLOR_CAJA = "#f5a524";
 const STORAGE_NISAR = "climate3d:nisar:config";
@@ -185,6 +193,7 @@ export function NisarView() {
   const bordesRef = useRef<L.LayerGroup | null>(null);
   const huellasRef = useRef<L.LayerGroup | null>(null);
   const s1HuellasRef = useRef<L.LayerGroup | null>(null);
+  const s2HuellasRef = useRef<L.LayerGroup | null>(null);
   const cajaLayerRef = useRef<L.Rectangle | null>(null);
   const esquinasRef = useRef<L.LayerGroup | null>(null);
   const borradorRef = useRef<L.Rectangle | null>(null);
@@ -278,6 +287,17 @@ export function NisarView() {
   const [s1Despues, setS1Despues] = useState("");
   const [cargandoS1, setCargandoS1] = useState(false);
   const [avisoS1, setAvisoS1] = useState<string | null>(null);
+  // Sentinel-2 L2A/L1C: consulta independiente de la escena NISAR.
+  const [s2Nivel, setS2Nivel] = useState<"L2A" | "L1C">("L2A");
+  const [s2Activo, setS2Activo] = useState(true);
+  const [s2Escenas, setS2Escenas] = useState<EscenaSentinel2[]>([]);
+  const [s2Antes, setS2Antes] = useState("");
+  const [s2Despues, setS2Despues] = useState("");
+  const [s2Cargando, setS2Cargando] = useState(false);
+  const [s2Aviso, setS2Aviso] = useState<string | null>(null);
+  const [s2UmbralModo, setS2UmbralModo] = useState<"auto" | "manual">("auto");
+  const [s2UmbralValor, setS2UmbralValor] = useState("0");
+  const [s2MinPx, setS2MinPx] = useState("100");
   const [firms, setFirms] = useState(true);
   const [dias, setDias] = useState("15");
   const [nubes, setNubes] = useState("40");
@@ -351,6 +371,7 @@ export function NisarView() {
     bordesRef.current = L.layerGroup();
     huellasRef.current = L.layerGroup().addTo(mapa);
     s1HuellasRef.current = L.layerGroup().addTo(mapa);
+    s2HuellasRef.current = L.layerGroup().addTo(mapa);
     esquinasRef.current = L.layerGroup().addTo(mapa);
     mapaRef.current = mapa;
     setMapaVivo(mapa);
@@ -379,6 +400,7 @@ export function NisarView() {
       bordesRef.current = null;
       huellasRef.current = null;
       s1HuellasRef.current = null;
+      s2HuellasRef.current = null;
       esquinasRef.current = null;
       cajaLayerRef.current = null;
       borradorRef.current = null;
@@ -728,6 +750,76 @@ export function NisarView() {
     };
   }, [producto, fuenteInundacion, caja?.oeste, caja?.sur, caja?.este, caja?.norte]);
 
+  // Fechas Sentinel-2 L2A/L1C para la caja: no depende de la escena NISAR ni
+  // de credenciales. El catálogo devuelve pasadas agrupadas con sus tiles.
+  useEffect(() => {
+    if (!s2Activo || !caja) {
+      setS2Escenas([]);
+      return;
+    }
+    let vigente = true;
+    setS2Cargando(true);
+    setS2Aviso(null);
+    getSentinel2Timeline(
+      `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
+      desde,
+      hasta,
+      s2Nivel,
+    )
+      .then((datos) => {
+        if (!vigente) return;
+        if (!datos.disponible) {
+          setS2Escenas([]);
+          setS2Aviso(datos.motivo || "Sentinel-2 no está disponible.");
+          return;
+        }
+        setS2Escenas(datos.escenas);
+        if (datos.escenas.length === 0) {
+          setS2Aviso(
+            datos.motivo || "Sin escenas Sentinel-2 en la ventana consultada.",
+          );
+          setS2Antes("");
+          setS2Despues("");
+          return;
+        }
+        const ultima = datos.escenas[datos.escenas.length - 1];
+        const previa =
+          datos.escenas.length >= 2
+            ? datos.escenas[datos.escenas.length - 2]
+            : null;
+        setS2Despues((actual) =>
+          datos.escenas.some((escena) => escena.id === actual)
+            ? actual
+            : ultima.id,
+        );
+        setS2Antes((actual) =>
+          datos.escenas.some((escena) => escena.id === actual)
+            ? actual
+            : (previa?.id ?? ""),
+        );
+        setS2Aviso(
+          datos.escenas.length < 2
+            ? "Se necesitan al menos dos fechas Sentinel-2 en la ventana para comparar."
+            : null,
+        );
+      })
+      .catch((exc) => {
+        if (!vigente) return;
+        setS2Escenas([]);
+        setS2Aviso(
+          exc instanceof Error
+            ? exc.message
+            : "No se pudo consultar Sentinel-2.",
+        );
+      })
+      .finally(() => {
+        if (vigente) setS2Cargando(false);
+      });
+    return () => {
+      vigente = false;
+    };
+  }, [s2Activo, s2Nivel, caja?.oeste, caja?.sur, caja?.este, caja?.norte, desde, hasta]);
+
   // Huellas de los granulos encontrados (interactivas salvo mientras se dibuja una caja).
   useEffect(() => {
     const capa = huellasRef.current;
@@ -887,6 +979,105 @@ export function NisarView() {
     s1Despues,
     dibujando,
   ]);
+
+  // Huellas de las escenas Sentinel-2 L2A/L1C: un cuadro por tile MGRS de la
+  // pasada; el clic elige la pasada completa como anterior o posterior.
+  useEffect(() => {
+    const capa = s2HuellasRef.current;
+    if (!capa) return;
+    capa.clearLayers();
+    if (!s2Activo || s2Escenas.length === 0) return;
+    const marcar = (id: string, rol: "antes" | "despues") => {
+      if (rol === "antes") {
+        if (id === s2Despues) setS2Despues(s2Antes);
+        setS2Antes(id);
+      } else {
+        if (id === s2Antes) setS2Antes(s2Despues);
+        setS2Despues(id);
+      }
+    };
+    for (const escena of s2Escenas) {
+      const esAntes = escena.id === s2Antes;
+      const esDespues = escena.id === s2Despues;
+      const activo = esAntes || esDespues;
+      const tiles =
+        escena.tiles && escena.tiles.length > 0
+          ? escena.tiles
+          : [
+              {
+                id: escena.id,
+                datetime: escena.datetime,
+                tile: "",
+                nube: escena.nube,
+                footprint: escena.footprint,
+              },
+            ];
+      for (const tile of tiles) {
+        if (!tile.footprint || tile.footprint.length < 3) continue;
+        const puntos = tile.footprint.map(
+          ([lon, lat]) => [lat, lon] as L.LatLngTuple,
+        );
+        const poligono = L.polygon(puntos, {
+          interactive: !dibujando,
+          color: esDespues
+            ? COLOR_S1_DESPUES
+            : esAntes
+              ? COLOR_S1_ANTES
+              : COLOR_S2,
+          weight: activo ? 3 : 1.3,
+          opacity: activo ? 1 : 0.85,
+          fill: true,
+          fillOpacity: activo ? 0.06 : 0,
+          className: "nisar__huella",
+        });
+        if (!dibujando) {
+          const etiqueta = [
+            `Sentinel-2 ${s2Nivel}`,
+            escena.plataforma || "",
+            tile.tile || "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          poligono.bindPopup(
+            `<div class="nisar__s1-pop">
+              <strong>${escena.fecha}</strong>
+              <span>${etiqueta} · nubes ${tile.nube.toFixed(1)}%</span>
+              <div class="nisar__s1-pop-btns">
+                <button type="button" data-s2="antes">Usar como anterior</button>
+                <button type="button" data-s2="despues">Usar como posterior</button>
+              </div>
+            </div>`,
+            { closeButton: false, autoPan: true },
+          );
+          poligono.on("popupopen", (evento) => {
+            const nodo = (evento as L.PopupEvent).popup.getElement();
+            if (!nodo) return;
+            nodo
+              .querySelectorAll<HTMLButtonElement>("button[data-s2]")
+              .forEach((boton) => {
+                boton.addEventListener("click", (ev) => {
+                  ev.stopPropagation();
+                  marcar(
+                    escena.id,
+                    boton.dataset.s2 === "antes" ? "antes" : "despues",
+                  );
+                  (evento as L.PopupEvent).popup.close();
+                });
+              });
+          });
+        }
+        poligono.bindTooltip(
+          `${fechaCorta(tile.datetime || escena.datetime)} · Sentinel-2 ${s2Nivel} · ${
+            escena.plataforma || ""
+          }${tile.tile ? ` · ${tile.tile}` : ""} · nubes ${tile.nube.toFixed(1)}%${
+            esAntes ? " · anterior" : esDespues ? " · posterior" : ""
+          }`,
+          { sticky: true },
+        );
+        poligono.addTo(capa);
+      }
+    }
+  }, [s2Activo, s2Nivel, s2Escenas, s2Antes, s2Despues, dibujando]);
 
   // El job de descarga+render se sigue por SSE, igual que la consola.
   const trabajoId = trabajo?.id ?? null;
@@ -1322,6 +1513,68 @@ export function NisarView() {
     } catch (exc) {
       setError(
         exc instanceof Error ? exc.message : "No se pudo crear el trabajo NISAR.",
+      );
+    }
+  }
+
+  async function renderizarS2() {
+    if (!caja) {
+      setError("Dibujá una caja para consultar Sentinel-2.");
+      return;
+    }
+    if (!s2Antes || !s2Despues) {
+      setError("Elegí las dos fechas Sentinel-2 para comparar.");
+      return;
+    }
+    if (s2Antes === s2Despues) {
+      setError("La fecha anterior y la posterior de Sentinel-2 no pueden ser la misma.");
+      return;
+    }
+    const escAntes = s2Escenas.find((escena) => escena.id === s2Antes);
+    const escDespues = s2Escenas.find((escena) => escena.id === s2Despues);
+    if (
+      escAntes &&
+      escDespues &&
+      escAntes.datetime.localeCompare(escDespues.datetime) >= 0
+    ) {
+      setError("La fecha anterior de Sentinel-2 tiene que ser más vieja que la posterior.");
+      return;
+    }
+    let umbral: "auto" | number = "auto";
+    if (s2UmbralModo === "manual") {
+      const valor = Number(s2UmbralValor.replace(",", "."));
+      if (!Number.isFinite(valor) || valor < -1 || valor > 1) {
+        setError("El umbral manual de NDWI tiene que estar entre -1 y 1.");
+        return;
+      }
+      umbral = valor;
+    }
+    const minPx = Math.max(
+      1,
+      Math.min(10000, Math.round(Number(s2MinPx.replace(",", ".")) || 100)),
+    );
+    const params: Params = {
+      producto: "s2_agua",
+      s2_nivel: s2Nivel,
+      s2_antes: s2Antes,
+      s2_despues: s2Despues,
+      s2_antes_fecha: escAntes?.datetime ?? "",
+      s2_despues_fecha: escDespues?.datetime ?? "",
+      bbox: `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
+      px: Number(px),
+      s2_umbral: umbral,
+      s2_min_px: minPx,
+    };
+    setError(null);
+    try {
+      const job = await createJob("nisar_render", params);
+      setTrabajo(job);
+      setJobNuevo(job.id);
+    } catch (exc) {
+      setError(
+        exc instanceof Error
+          ? exc.message
+          : "No se pudo crear el trabajo Sentinel-2.",
       );
     }
   }
@@ -2994,6 +3247,176 @@ export function NisarView() {
             </div>
           </div>
         ) : null}
+
+        {/* Sentinel-2 L2A/L1C: agua óptica por NDWI (B03/B08), sin escena NISAR */}
+        <div className="nisar__detalle">
+          <div className="nisar__detalle-head">
+            <h3>Sentinel-2 · agua óptica</h3>
+            <span className="dataset-badge" data-group="satelite">
+              <span className="dataset-badge__dot" aria-hidden="true" />
+              NDWI B03/B08
+            </span>
+          </div>
+          <p className="nisar__sub">
+            Máscara de agua con NDWI (B03 verde, B08 infrarrojo cercano), umbral de
+            Otsu y comparación entre dos fechas. L2A (= COPERNICUS/S2_SR) descarta
+            nubes con SCL; L1C (= COPERNICUS/S2) no trae máscara de nubes.
+          </p>
+          {!caja ? (
+            <p className="nisar__estado">
+              Dibujá una caja en el mapa para consultar Sentinel-2.
+            </p>
+          ) : null}
+          <div className="nisar__stage">
+            <div className="nisar__stage-head">
+              <span className="nisar__stage-title">Colección y fechas</span>
+            </div>
+            <div className="nisar__render-ctrl">
+              <label className="nisar__ancho nisar__check-item">
+                <input
+                  type="checkbox"
+                  checked={s2Activo}
+                  onChange={(evento) => setS2Activo(evento.target.checked)}
+                />
+                <span className="nisar__check-txt">
+                  <span className="nisar__check-lbl">
+                    Consultar y mostrar huellas Sentinel-2
+                  </span>
+                  <span className="nisar__check-help">
+                    Consulta el catálogo para la caja y dibuja los tiles de cada
+                    pasada en el mapa.
+                  </span>
+                </span>
+              </label>
+              <label className="nisar__ancho">
+                Colección Sentinel-2
+                <select
+                  value={s2Nivel}
+                  onChange={(evento) =>
+                    setS2Nivel(evento.target.value as "L2A" | "L1C")
+                  }
+                >
+                  <option value="L2A">
+                    L2A · COPERNICUS/S2_SR (reflectancia superficial)
+                  </option>
+                  <option value="L1C">
+                    L1C · COPERNICUS/S2 (TOA, sin máscara SCL)
+                  </option>
+                </select>
+              </label>
+              <label className="nisar__ancho">
+                Sentinel-2: fecha anterior
+                <select
+                  value={s2Antes}
+                  onChange={(evento) => setS2Antes(evento.target.value)}
+                  disabled={s2Escenas.length === 0}
+                >
+                  {s2Escenas.map((escena) => (
+                    <option key={escena.id} value={escena.id}>
+                      {escena.fecha} · {escena.plataforma || "S2"} · nubes{" "}
+                      {escena.nube.toFixed(1)}%
+                      {escena.tiles.length > 1
+                        ? ` · ${escena.tiles.length} tiles`
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="nisar__ancho">
+                Sentinel-2: fecha posterior
+                <select
+                  value={s2Despues}
+                  onChange={(evento) => setS2Despues(evento.target.value)}
+                  disabled={s2Escenas.length === 0}
+                >
+                  {s2Escenas.map((escena) => (
+                    <option key={escena.id} value={escena.id}>
+                      {escena.fecha} · {escena.plataforma || "S2"} · nubes{" "}
+                      {escena.nube.toFixed(1)}%
+                      {escena.tiles.length > 1
+                        ? ` · ${escena.tiles.length} tiles`
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Umbral NDWI
+                <select
+                  value={s2UmbralModo}
+                  onChange={(evento) =>
+                    setS2UmbralModo(evento.target.value as "auto" | "manual")
+                  }
+                >
+                  <option value="auto">Auto (Otsu por fecha)</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </label>
+              {s2UmbralModo === "manual" ? (
+                <label>
+                  Umbral manual (-1 a 1)
+                  <input
+                    type="number"
+                    min="-1"
+                    max="1"
+                    step="0.01"
+                    value={s2UmbralValor}
+                    onChange={(evento) => setS2UmbralValor(evento.target.value)}
+                  />
+                </label>
+              ) : null}
+              <label>
+                Objetos mínimos (px)
+                <input
+                  type="number"
+                  min="1"
+                  max="10000"
+                  step="1"
+                  value={s2MinPx}
+                  onChange={(evento) => setS2MinPx(evento.target.value)}
+                />
+              </label>
+            </div>
+          </div>
+          {s2Cargando ? (
+            <p className="nisar__estado">
+              Consultando Sentinel-2 {s2Nivel} en el catálogo…
+            </p>
+          ) : null}
+          {s2Aviso ? <p className="nisar__aviso">{s2Aviso}</p> : null}
+          {s2Activo && s2Escenas.length > 0 ? (
+            <p className="nisar__estado">
+              {s2Escenas.length} pasada(s) Sentinel-2 {s2Nivel} para la caja.
+              Clic en un cuadro del mapa para elegir la fecha.
+            </p>
+          ) : null}
+          <div className="nisar__acciones">
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={
+                !caja ||
+                !s2Antes ||
+                !s2Despues ||
+                s2Antes === s2Despues ||
+                enMarcha ||
+                s2Cargando
+              }
+              onClick={() => void renderizarS2()}
+            >
+              Generar máscara y comparar
+            </button>
+            {enMarcha ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void cancelarRender()}
+              >
+                Cancelar
+              </button>
+            ) : null}
+          </div>
+        </div>
       </aside>
       <aside className="nisar__resultados" aria-label="Resultados de los trabajos">
         <JobsPanel jobInicial={jobNuevo} />
