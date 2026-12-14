@@ -33,6 +33,7 @@ from .earthdata import router as earthdata_router
 from .jobs import JobManager, SinCupo
 from .nisar import router as nisar_router
 from .recipes import python_repo, repo_listo
+from .sentinel1 import router as sentinel1_router
 from .schemas import (
     CatalogResponse,
     DatesResponse,
@@ -87,6 +88,8 @@ gestor = JobManager(MEDIA)
 
 # Visor NISAR: busqueda y browse publico, separado del catalogo de recetas.
 app.include_router(nisar_router, prefix="/api/nisar", tags=["nisar"])
+# Sentinel-1 RTC: fechas disponibles por caja para el subproducto de inundacion.
+app.include_router(sentinel1_router, prefix="/api/sentinel1", tags=["sentinel1"])
 # Capas ambientales del mapa NISAR (WDPA, LandMark, RESOLVE), con cache y proxy.
 app.include_router(capas_router, prefix="/api/capas", tags=["capas"])
 # Catastro: parcelas del SNC indexadas en local y cruce con el cuadro ROI.

@@ -2749,6 +2749,7 @@ _PRODUCTOS_NISAR = (
     "agua",
     "incendio",
     "fusion",
+    "inundacion",
     "sme2",
     "gunw",
     "descarga",
@@ -2773,6 +2774,72 @@ def _args_catastro(params: dict[str, Any]) -> list[str]:
     return args
 
 
+def _inundacion_args(params: dict[str, Any]) -> list[str]:
+    """Banderas del producto de inundación: umbral, subida, edificios y DEM.
+
+    La subida del nivel de agua es lo que más mueve el resultado (es una llanura):
+    el visor la expone con default 4.6 m. Los edificios se pueden apagar para no
+    esperar la primera descarga de Open Buildings V3.
+    """
+    try:
+        umbral = max(0.5, min(abs(float(params.get("umbral", 2.5))), 20.0))
+    except (TypeError, ValueError):
+        umbral = 2.5
+    try:
+        subida = max(0.0, min(float(params.get("subida", 4.6)), 20.0))
+    except (TypeError, ValueError):
+        subida = 4.6
+    args = ["--umbral", f"{umbral:g}", "--subida", f"{subida:g}"]
+    args += ["--edificios", "si" if _bool(params, "edificios", True) else "no"]
+    if _bool(params, "sin_dem"):
+        args.append("--sin-dem")
+    return args
+
+
+def _plan_inundacion_sentinel1(params: dict[str, Any], work: Path) -> Plan:
+    """Plan de inundación con Sentinel-1 RTC: sin granulo NISAR ni descarga previa.
+
+    El plan sólo lleva los ids de los items: la firma de Planetary Computer expira
+    en minutos y una cola larga dejaría una URL vencida. El script resuelve el
+    item por id al correr.
+    """
+    bbox = str(params.get("bbox") or "").strip()
+    try:
+        oeste, sur, este, norte = [float(valor) for valor in bbox.split(",")]
+    except (AttributeError, ValueError) as exc:
+        raise ValueError("La caja NISAR debe ser oeste,sur,este,norte") from exc
+    if not (-180 <= oeste < este <= 180 and -90 <= sur < norte <= 90):
+        raise ValueError("La caja NISAR esta fuera de rango o invertida.")
+
+    antes_id = _nisar_nombre(str(params.get("s1_antes") or "").strip(), "s1_antes")
+    despues_id = _nisar_nombre(str(params.get("s1_despues") or "").strip(), "s1_despues")
+    if antes_id == despues_id:
+        raise ValueError("La fecha anterior de Sentinel-1 no puede ser la misma.")
+    _exigir_orden(antes_id, despues_id)
+
+    try:
+        px = max(800, min(int(params.get("px", 1600)), 2400))
+    except (TypeError, ValueError):
+        px = 1600
+    bbox_final = f"{oeste:g},{sur:g},{este:g},{norte:g}"
+    render = Step(
+        kind="render",
+        label=f"inundación Sentinel-1 a {px} px",
+        script="prototipos/nisar_inundacion.py",
+        args=[
+            "--fuente", "sentinel1",
+            "--antes-id", antes_id,
+            "--despues-id", despues_id,
+            "--bbox", bbox_final,
+            "--px", str(px),
+            *_inundacion_args(params),
+            "--out", str(work / "inundacion.png"),
+        ],
+        expected=14,
+    )
+    return Plan(pasos=[render])
+
+
 def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     """Plan del visor: descarga la/s escena/s y corre el producto elegido.
 
@@ -2782,6 +2849,10 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     producto = str(params.get("producto") or "recorte").strip().lower()
     if producto not in _PRODUCTOS_NISAR:
         raise ValueError(f"Producto NISAR desconocido: {producto}")
+
+    # Sentinel-1 no usa ningun granulo NISAR: su plan resuelve los items por STAC.
+    if producto == "inundacion" and str(params.get("fuente") or "").lower() == "sentinel1":
+        return _plan_inundacion_sentinel1(params, work)
 
     nivel = str(params.get("nivel") or "GCOV").strip().upper()
     if producto == "sme2":
@@ -2953,6 +3024,47 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 "--geojson", geojson,
             ],
             expected=15,
+        )
+    elif producto == "inundacion":
+        antes_granulo = _nisar_nombre(
+            str(params.get("antes_granulo") or "").strip(), "antes_granulo"
+        )
+        _exigir_orden(antes_granulo, granulo)
+        antes_url = str(params.get("antes_url") or "").strip()
+        antes_coleccion = _nisar_coleccion(
+            antes_url, str(params.get("antes_coleccion") or "")
+        )
+        if antes_granulo == granulo:
+            raise ValueError("La fecha anterior no puede ser la misma escena.")
+        h5_antes = raiz_h5 / antes_coleccion / f"{antes_granulo}.h5"
+        if _nisar_en_disco(raiz_h5, antes_coleccion, antes_granulo):
+            pass
+        elif antes_url.startswith("https://"):
+            pasos.append(
+                _nisar_descarga(
+                    antes_granulo, antes_url, antes_coleccion, raiz_h5, "anterior"
+                )
+            )
+        else:
+            raise ValueError(
+                f"La escena anterior {antes_granulo} no esta en disco y no trae una "
+                "URL https de descarga."
+            )
+        px_inundacion = max(800, min(px, 2400))
+        render = Step(
+            kind="render",
+            label=f"inundación a {px_inundacion} px",
+            script="prototipos/nisar_inundacion.py",
+            args=[
+                "--fuente", "nisar",
+                "--antes", str(h5_antes),
+                "--despues", str(h5),
+                "--bbox", bbox_final,
+                "--px", str(px_inundacion),
+                *_inundacion_args(params),
+                "--out", str(work / "inundacion.png"),
+            ],
+            expected=14,
         )
     elif producto in ("cambio", "incendio"):
         antes_granulo = _nisar_nombre(

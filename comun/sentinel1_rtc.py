@@ -24,7 +24,9 @@ NODATA = -32768.0
 
 _ENTORNO_COG = {
     "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
-    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.TIF",
+    # Los RTC de Sentinel-1 terminan en `.rtc.tiff`; sin .tiff GDAL se niega a
+    # abrir el COG remoto y el error parece "archivo inexistente".
+    "CPL_VSIL_CURL_ALLOWED_EXTENSIONS": ".tif,.TIF,.tiff,.TIFF",
     "GDAL_HTTP_MULTIPLEX": "YES",
     "GDAL_HTTP_MAX_RETRY": "4",
     "GDAL_HTTP_RETRY_DELAY": "2",
