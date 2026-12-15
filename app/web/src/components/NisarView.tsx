@@ -1235,7 +1235,10 @@ export function NisarView() {
   }, [seleccion, antesId, antesExterno, timeline.length, locales.length, resultado]);
 
   const necesitaFechas =
-    producto === "cambio" || producto === "incendio" || producto === "serie";
+    producto === "cambio" ||
+    producto === "incendio" ||
+    producto === "serie" ||
+    (producto === "inundacion" && fuenteInundacion === "nisar");
   const track = seleccion?.path ?? null;
   const frame = seleccion?.frame ?? null;
   const coleccion = seleccion?.collection ?? "";
