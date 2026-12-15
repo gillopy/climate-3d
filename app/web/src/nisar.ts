@@ -152,13 +152,18 @@ export function getNisarTimeline(
   frame: number,
   coleccion: string,
   level: string,
+  start?: string,
+  end?: string,
 ): Promise<NisarTimeline> {
   const query = new URLSearchParams({
     track: String(track),
     frame: String(frame),
     coleccion,
     level,
+    max: "500",
   });
+  if (start) query.set("start", start);
+  if (end) query.set("end", end);
   return fetch(`/api/nisar/timeline?${query}`).then((r) =>
     leer<NisarTimeline>(r),
   );

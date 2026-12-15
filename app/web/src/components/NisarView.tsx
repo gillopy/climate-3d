@@ -1246,7 +1246,9 @@ export function NisarView() {
     }
     let vigente = true;
     setCargandoFechas(true);
-    getNisarTimeline(track, frame, "", "GCOV")
+    // Todo el archivo NISAR del track/frame (no sólo el último año) para poder
+    // comparar contra fechas antiguas; el backend acepta hasta 10 años.
+    getNisarTimeline(track, frame, "", "GCOV", PISO_NISAR, hoyISO())
       .then((datos) => {
         if (vigente) setTimeline(datos.scenes);
       })
@@ -1422,6 +1424,11 @@ export function NisarView() {
       bbox: `${caja.oeste},${caja.sur},${caja.este},${caja.norte}`,
       px: Number(px),
     };
+    // Si la caja cruza el borde de dos granulos GCOV de la misma pasada, la
+    // receta consulta los vecinos y los une en una sola imagen.
+    if (nivelEscena === "GCOV" && producto !== "descarga") {
+      params.unir_vecinos = true;
+    }
     if (nivelEscena === "SME2") {
       params.algoritmo = algoritmoSme2;
       params.solo_calidad = soloCalidadSme2;
@@ -2337,6 +2344,11 @@ export function NisarView() {
                       ? ` Pesa ~${seleccion.size_mb} MB.`
                       : ""}
                   </p>
+                  <p className="nisar__estado">
+                    Si la caja cruza el borde de dos gránulos GCOV de la misma
+                    pasada, se descargan y unen automáticamente en una sola
+                    imagen.
+                  </p>
 
                   {/* Producto y Escala de Salida */}
                   <div className="nisar__stage">
@@ -3106,7 +3118,10 @@ export function NisarView() {
                     </div>
                   ) : null}
 
-                  {(producto === "cambio" || producto === "incendio") &&
+                  {(producto === "cambio" ||
+                    producto === "incendio" ||
+                    (producto === "inundacion" &&
+                      fuenteInundacion === "nisar")) &&
                   candidatos.length === 0 ? (
                     <div className="nisar__fechas">
                       <p className="nisar__estado">

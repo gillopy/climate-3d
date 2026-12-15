@@ -835,6 +835,25 @@ Con una escena seleccionada y una caja, **Descargar y renderizar** crea un job
    `prototipos/poster_nisar.py`, pasa a dB y escribe un PNG de hasta 4096 px
    (gris o color HH/HV), con escala, pie y el contorno de Paraguay.
 
+**Caja en el borde de dos frames NISAR:** cada pasada viene partida en frames
+contiguos. Si la caja cruza el borde y el gránulo elegido no la cubre entera,
+la receta (`unir_vecinos=true`) consulta ASF por la misma fecha/track/dirección/
+colección, elige los frames vecinos que aportan cobertura, agrega su descarga si
+faltan y los pasa a los productos GCOV (`--h5-extra`, `--antes-extra`,
+`--despues-extra`). `comun/nisar.py` (`Mosaico` / `abrir`) los une en una sola
+grilla UTM de 10/20 m y promedia la potencia válida donde se solapan. Si el
+gránulo elegido ya contiene toda la caja, no descarga ninguno; si no hay red,
+usa los frames hermanos que ya estén en disco. Aplica a Recorte, RVI, GeoTIFF,
+agua, fusión, cambio, incendio e inundación con fuente NISAR; la serie temporal,
+SME2/GUNW y las fechas auxiliares de baseline/confirmación siguen leyendo un
+`.h5` por fecha.
+
+**Fechas antiguas:** la línea de tiempo del track/frame consulta todo el archivo
+(desde 2024-01-01 hasta hoy, hasta 10 años admitidos en `/api/nisar/search` y
+`/api/nisar/timeline`), así el selector de fecha anterior incluye las pasadas
+viejas para comparar. El backend suma un día al `end` que recibe ASF porque ese
+parámetro es exclusivo (una ventana de un solo día devolvía 0 escenas).
+
 Las credenciales salen de `EARTHDATA_USER`/`EARTHDATA_PASSWORD` (entorno o
 `.env`), de `~/.netrc`, o de cookies del navegador (`--cookies`). Sin
 credenciales el visor avisa y el job falla con un mensaje claro. La descarga se
