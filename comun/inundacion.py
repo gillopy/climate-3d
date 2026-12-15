@@ -293,6 +293,84 @@ def mascara_agua_abierta(cross_db: np.ndarray, co_db: np.ndarray, valido: np.nda
     )
 
 
+def mascara_agua_nueva(
+    antes_cross: np.ndarray,
+    antes_co: np.ndarray,
+    despues_cross: np.ndarray,
+    despues_co: np.ndarray,
+    valido: np.ndarray,
+    despues_cross_max: float = -17.0,
+    despues_co_max: float = -13.0,
+    antes_cross_max: float = -17.0,
+    antes_co_max: float = -12.0,
+    umbral_db: float = 2.5,
+    min_px: int = 4,
+) -> np.ndarray:
+    """Agua nueva en un par NISAR L-band calibrado sin DEM.
+
+    El agua abierta nueva es oscura en ambas polarizaciones después
+    (``HV <= despues_cross_max`` y ``HH <= despues_co_max``). Para separar el
+    agua nueva de la que ya estaba oscura (agua permanente, suelo húmedo o
+    vegetación seca), se exige además que el píxel **no** estuviera igual de
+    oscuro antes (compuerta ``antes_*``, deliberadamente más amplia que la de
+    agua) o que haya caído en las dos polarizaciones (``Δ <= -umbral_db``).
+
+    Los valores por defecto salen de la calibración NISAR contra NDWI
+    Sentinel-2 en la caja amplia de Paraguay (2026-08-27 / 2026-12-13). Se
+    aplica filtro de componentes mínimos ``min_px`` al final.
+    """
+    valida = np.asarray(valido, dtype=bool)
+    agua_despues = mascara_agua_abierta(
+        despues_cross, despues_co, valida, despues_cross_max, despues_co_max
+    )
+    oscuro_antes = mascara_agua_abierta(
+        antes_cross, antes_co, valida, antes_cross_max, antes_co_max
+    )
+    a_cross = np.asarray(antes_cross, dtype="float32")
+    a_co = np.asarray(antes_co, dtype="float32")
+    d_cross = np.asarray(despues_cross, dtype="float32")
+    d_co = np.asarray(despues_co, dtype="float32")
+    with np.errstate(invalid="ignore"):
+        cambio_cross = d_cross - a_cross
+        cambio_co = d_co - a_co
+    corte = -abs(float(umbral_db))
+    caida = (
+        valida
+        & np.isfinite(cambio_cross)
+        & np.isfinite(cambio_co)
+        & (cambio_cross <= corte)
+        & (cambio_co <= corte)
+    )
+    nueva = agua_despues & (~oscuro_antes | caida)
+    return filtrar_componentes(nueva & valida, int(min_px))
+
+
+def mascara_permanente_estable(
+    antes_cross: np.ndarray,
+    antes_co: np.ndarray,
+    despues_cross: np.ndarray,
+    despues_co: np.ndarray,
+    valido: np.ndarray,
+    antes_cross_max: float = -19.0,
+    antes_co_max: float = -14.0,
+    despues_cross_max: float = -18.0,
+    despues_co_max: float = -14.0,
+) -> np.ndarray:
+    """Cuerpos de agua estables en un par NISAR: oscuros en las dos fechas.
+
+    Exigir oscuridad en ambas adquisiciones evita pintar como agua permanente
+    la cola oscura del terreno seco de la fecha "antes" (en L-band el suelo con
+    poca vegetación también baja HV/HH)."""
+    return (
+        mascara_agua_abierta(
+            antes_cross, antes_co, valido, antes_cross_max, antes_co_max
+        )
+        & mascara_agua_abierta(
+            despues_cross, despues_co, valido, despues_cross_max, despues_co_max
+        )
+    )
+
+
 # --------------------------------------------------------------------------- #
 # DEM: nivel de referencia, filtros y HAND
 # --------------------------------------------------------------------------- #

@@ -997,6 +997,16 @@ El job `nisar_render` despacha por `producto`:
   sin edificios avisando. El DEM también se cachea por tile GLO-30. La UI expone
   «Inundación (agua + DEM + edificios)» con fuente, subida del agua (m),
   edificios, sin DEM y fechas de Sentinel-1 (`GET /api/sentinel1/timeline`).
+
+  **Calibración NISAR y modo sin DEM.** Para `fuente=nisar` los umbrales se
+  recalibraron contra NDWI Sentinel-2 (2026-08-27 / 2026-12-13) en una caja de
+  Paraguay: el agua nueva es oscura en **HV y HH después** (`HV ≤ −17 dB`,
+  `HH ≤ −13 dB`) y no lo era igual antes (`HV ≤ −17`, `HH ≤ −12`) o muestra una
+  caída en ambas polarizaciones (`Δ ≤ −umbral`); el agua permanente visible
+  exige oscuridad en ambas fechas. Sin DEM (`sin_dem=true`, `subida=0`) no se
+  calcula terreno susceptible ni restricción por elevación: salen el mapa de la
+  máscara sobre la escena del después y paneles de antes / después / cambio /
+  máscara. Sentinel-1 mantiene su modelo y umbrales sin cambios.
 - **Agua óptica Sentinel-2** (`prototipos/s2_agua.py`): consulta Sentinel-2
   **L2A** (= `COPERNICUS/S2_SR`) y **L1C** (= `COPERNICUS/S2`) en Earth Search
   (STAC público de AWS, sin credenciales): colecciones `sentinel-2-l2a` y

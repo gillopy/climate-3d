@@ -14,8 +14,12 @@ El flujo, en orden:
 4. Corrimiento radiométrico relativo medido en terreno alto estable y restado del
    "después" (dos pasadas no comparten calibración ni humedad).
 5. Candidato: caída del cross-pol **y** nivel absoluto bajo; apertura 3x3 y MMU.
+   Para **NISAR** (calibrado contra NDWI Sentinel-2) el agua nueva es oscura en
+   HV y HH después, no igual de oscura antes o con caída en ambas
+   polarizaciones; Sentinel-1 conserva la fórmula original de umbral + después.
 6. Compuertas del DEM: tope por píxel y por componente (una loma no es agua).
-7. Agua observada = (candidato filtrado | agua abierta del después) − permanente.
+7. Agua observada = agua nueva del candidato filtrado (en NISAR ya calibrada);
+   Sentinel-1 resta el agua permanente de la semilla del "antes".
 8. Terreno susceptible = terreno bajo la superficie asumida, conectado al agua y
    con HAND acotado. Es extensión de peligro, **no** agua observada.
 9. Exposición: solapamiento por área con Open Buildings V3 y compuerta de
@@ -55,6 +59,17 @@ NARANJA = np.array([217, 119, 6], dtype=np.uint8)
 #: Topes del análisis de CPU: el producto resuelve agua a 20-30 m; más píxeles
 #: no agregan detalle y multiplican el costo del HAND y del etiquetado.
 PX_MAXIMO = 2400
+
+#: Calibración NISAR L-band validada contra NDWI Sentinel-2 (2026-08-27 /
+#: 2026-12-13) en la caja amplia de Paraguay. Sentinel-1 mantiene sus umbrales.
+NISAR_AGUA_CROSS_MAX = -17.0
+NISAR_AGUA_CO_MAX = -13.0
+NISAR_OSCURO_ANTES_CROSS_MAX = -17.0
+NISAR_OSCURO_ANTES_CO_MAX = -12.0
+NISAR_PERMANENTE_ANTES_CROSS_MAX = -19.0
+NISAR_PERMANENTE_ANTES_CO_MAX = -14.0
+NISAR_PERMANENTE_DESPUES_CROSS_MAX = -18.0
+NISAR_PERMANENTE_DESPUES_CO_MAX = -14.0
 
 
 def _grilla(xs, ys, epsg: int) -> tuple:
@@ -354,10 +369,22 @@ def analizar(args) -> dict:
         raise SystemExit("La caja no tiene píxeles válidos en las dos fechas.")
     print(f"[sar ] {int(valido.sum()):,} px válidos · {mpp:.1f} m/px")
 
-    permanente = fc.mascara_agua_abierta(
-        antes_db["cross"], antes_db["co"], valido,
-        getattr(args, "antes_cross_max", -18.0), getattr(args, "antes_co_max", -14.0),
-    )
+    es_nisar = str(args.fuente).lower() == "nisar"
+    if es_nisar:
+        permanente = fc.mascara_permanente_estable(
+            antes_db["cross"], antes_db["co"],
+            despues_db["cross"], despues_db["co"], valido,
+            antes_cross_max=NISAR_PERMANENTE_ANTES_CROSS_MAX,
+            antes_co_max=NISAR_PERMANENTE_ANTES_CO_MAX,
+            despues_cross_max=NISAR_PERMANENTE_DESPUES_CROSS_MAX,
+            despues_co_max=NISAR_PERMANENTE_DESPUES_CO_MAX,
+        )
+    else:
+        permanente = fc.mascara_agua_abierta(
+            antes_db["cross"], antes_db["co"], valido,
+            getattr(args, "antes_cross_max", -18.0),
+            getattr(args, "antes_co_max", -14.0),
+        )
     print(f"[agua] semilla permanente: {int(permanente.sum()):,} px")
 
     dem = None
@@ -390,31 +417,65 @@ def analizar(args) -> dict:
                   f"({int(estable.sum()):,} px estables)")
 
     cambio = despues_db["cross"] - antes_db["cross"]
-    candidato = fc.construir_candidato(
-        cambio, despues_db["cross"], valido, umbral_db=-abs(float(args.umbral)),
-        despues_max_db=float(args.despues_max), min_px=int(args.min_px),
-    )
-    print(f"[sar ] candidato: {int(candidato.sum()):,} px")
-
-    if dem is not None and referencia is not None:
-        final, info = fc.refinar_por_dem(
-            candidato, dem, valido, referencia,
-            max_pixel=float(args.subida), max_media=float(args.max_media),
-            max_componente=float(args.max_componente), cierre=1,
-            min_px=int(args.min_px),
+    cambio_co = despues_db["co"] - antes_db["co"]
+    if es_nisar:
+        agua_despues = fc.mascara_agua_abierta(
+            despues_db["cross"], despues_db["co"], valido,
+            NISAR_AGUA_CROSS_MAX, NISAR_AGUA_CO_MAX,
         )
-        print(f"[dem ] tope {info['tope_pixel_m']:.1f} m · "
-              f"{info['conservadas']}/{info['componentes']} componentes")
+        oscuro_antes = fc.mascara_agua_abierta(
+            antes_db["cross"], antes_db["co"], valido,
+            NISAR_OSCURO_ANTES_CROSS_MAX, NISAR_OSCURO_ANTES_CO_MAX,
+        )
+        corte = -abs(float(args.umbral))
+        caida = (
+            valido & np.isfinite(cambio) & np.isfinite(cambio_co)
+            & (cambio <= corte) & (cambio_co <= corte)
+        )
+        candidato = agua_despues & (~oscuro_antes | caida)
+        print(f"[sar ] candidato: {int(candidato.sum()):,} px")
+        nueva = fc.filtrar_componentes(candidato & valido, int(args.min_px))
+        if dem is not None and referencia is not None:
+            final, info = fc.refinar_por_dem(
+                nueva, dem, valido, referencia,
+                max_pixel=float(args.subida), max_media=float(args.max_media),
+                max_componente=float(args.max_componente), cierre=1,
+                min_px=int(args.min_px),
+            )
+            print(f"[dem ] tope {info['tope_pixel_m']:.1f} m · "
+                  f"{info['conservadas']}/{info['componentes']} componentes")
+        else:
+            final = nueva
+            info = {"tope_pixel_m": None, "componentes": None, "conservadas": None,
+                    "descartadas": None, "descartado_por_pixel": 0}
+        observado = final
     else:
-        final = candidato
-        info = {"tope_pixel_m": None, "componentes": None, "conservadas": None,
-                "descartadas": None, "descartado_por_pixel": 0}
+        candidato = fc.construir_candidato(
+            cambio, despues_db["cross"], valido, umbral_db=-abs(float(args.umbral)),
+            despues_max_db=float(args.despues_max), min_px=int(args.min_px),
+        )
+        print(f"[sar ] candidato: {int(candidato.sum()):,} px")
 
-    agua_despues = fc.mascara_agua_abierta(
-        despues_db["cross"], despues_db["co"], valido,
-        getattr(args, "despues_cross_max", -17.0), getattr(args, "despues_co_max", -13.0),
-    )
-    observado = (final | agua_despues) & ~permanente
+        if dem is not None and referencia is not None:
+            final, info = fc.refinar_por_dem(
+                candidato, dem, valido, referencia,
+                max_pixel=float(args.subida), max_media=float(args.max_media),
+                max_componente=float(args.max_componente), cierre=1,
+                min_px=int(args.min_px),
+            )
+            print(f"[dem ] tope {info['tope_pixel_m']:.1f} m · "
+                  f"{info['conservadas']}/{info['componentes']} componentes")
+        else:
+            final = candidato
+            info = {"tope_pixel_m": None, "componentes": None, "conservadas": None,
+                    "descartadas": None, "descartado_por_pixel": 0}
+
+        agua_despues = fc.mascara_agua_abierta(
+            despues_db["cross"], despues_db["co"], valido,
+            getattr(args, "despues_cross_max", -17.0),
+            getattr(args, "despues_co_max", -13.0),
+        )
+        observado = (final | agua_despues) & ~permanente
     print(f"[mdl ] agua observada: {int(observado.sum()):,} px")
 
     susceptible = np.zeros_like(observado)
@@ -441,18 +502,35 @@ def analizar(args) -> dict:
     # Sensibilidad: cuánto cambia el agua observada con el umbral ±2 dB.
     banda = {}
     for etiqueta, corrimiento_umbral in (("menos2", -2.0), ("base", 0.0), ("mas2", 2.0)):
-        cand = fc.construir_candidato(
-            cambio, despues_db["cross"], valido,
-            umbral_db=-abs(float(args.umbral)) + corrimiento_umbral,
-            despues_max_db=float(args.despues_max), min_px=int(args.min_px),
-        )
-        if dem is not None and referencia is not None:
-            cand, _ = fc.refinar_por_dem(
-                cand, dem, valido, referencia, max_pixel=float(args.subida),
-                max_media=float(args.max_media), max_componente=float(args.max_componente),
-                cierre=1, min_px=int(args.min_px),
+        if es_nisar:
+            corte_b = -abs(float(args.umbral)) + corrimiento_umbral
+            caida_b = (
+                valido & np.isfinite(cambio) & np.isfinite(cambio_co)
+                & (cambio <= corte_b) & (cambio_co <= corte_b)
             )
-        capa = (cand | agua_despues) & ~permanente
+            capa = agua_despues & (~oscuro_antes | caida_b)
+            capa = fc.filtrar_componentes(capa & valido, int(args.min_px))
+            if dem is not None and referencia is not None:
+                capa, _ = fc.refinar_por_dem(
+                    capa, dem, valido, referencia, max_pixel=float(args.subida),
+                    max_media=float(args.max_media),
+                    max_componente=float(args.max_componente),
+                    cierre=1, min_px=int(args.min_px),
+                )
+        else:
+            cand = fc.construir_candidato(
+                cambio, despues_db["cross"], valido,
+                umbral_db=-abs(float(args.umbral)) + corrimiento_umbral,
+                despues_max_db=float(args.despues_max), min_px=int(args.min_px),
+            )
+            if dem is not None and referencia is not None:
+                cand, _ = fc.refinar_por_dem(
+                    cand, dem, valido, referencia, max_pixel=float(args.subida),
+                    max_media=float(args.max_media),
+                    max_componente=float(args.max_componente),
+                    cierre=1, min_px=int(args.min_px),
+                )
+            capa = (cand | agua_despues) & ~permanente
         banda[etiqueta] = round(float(fc.area_km2(fc.poligonos(capa, transform, crs,
                                                               simplificar=4.0))), 2)
     print(f"[sens] agua observada ±2 dB: {banda['menos2']} / {banda['base']} / {banda['mas2']} km²")
@@ -568,12 +646,16 @@ def analizar(args) -> dict:
     x1 = float(max(transform.c, transform.c + transform.a * shape[1]))
     y1 = float(max(transform.f, transform.f + transform.e * shape[0]))
     y0 = float(min(transform.f, transform.f + transform.e * shape[0]))
+    delta_txt = (
+        "ΔHV/HH" if es_nisar
+        else f"Δ{datos['meta']['polarizaciones']['cross']}"
+    )
     lineas = [
         f"{datos['meta']['fuente']} · inundación · después "
         f"{datos['meta']['despues'].get('fecha') or datos['meta']['despues'].get('datetime', '')[:10]}",
         f"agua observada {areas['observado']:.1f} km² · posible {areas['posible']:.1f} km² · "
         f"subida {float(args.subida):.1f} m · {edificios_meta.get('posible', 0):,} edificios",
-        f"Δ{datos['meta']['polarizaciones']['cross']} ≤ -{abs(float(args.umbral)):g} dB · "
+        f"{delta_txt} ≤ -{abs(float(args.umbral)):g} dB · "
         f"{'DEM GLO-30' if dem is not None else 'sin DEM'} · screening, no mapa validado",
     ]
     rgb = _pintar(despues_db["cross"], permanente, observado, susceptible, rechazado)
@@ -582,17 +664,68 @@ def analizar(args) -> dict:
         x0=min(x0, x1), x1=max(x0, x1), y0=min(y0, y1), y1=max(y0, y1),
     )
     paneles = Path(args.out).with_name(Path(args.out).stem + "_paneles.png")
+    titulo_mascara = (
+        "Máscara de inundación (agua observada)"
+        if dem is None
+        else "Posible inundación: observado + terreno susceptible"
+    )
     _componer_paneles(
         [
             _panel(antes_db["cross"], f"Antes {datos['meta']['polarizaciones']['cross']} (dB)"),
             _panel(despues_db["cross"], f"Después {datos['meta']['polarizaciones']['cross']} (dB)"),
             _panel(cambio, "Cambio cross-pol (después − antes, dB)"),
-            _panel(posible, "Posible inundación: observado + terreno susceptible"),
+            _panel(posible, titulo_mascara),
         ],
         paneles,
     )
     print(f"[png ] {paneles}")
 
+    parametros = {
+        "speckle": args.speckle,
+        "umbral_db": -abs(float(args.umbral)),
+        "despues_max_db": float(args.despues_max),
+        "min_px": int(args.min_px),
+        "subida_m": float(args.subida),
+        "max_hand_m": float(args.max_hand),
+        "max_media_m": float(args.max_media),
+        "max_componente_m": float(args.max_componente),
+        "margen_estable_m": float(args.margen_estable),
+        "corrimiento_db": round(corrimiento, 3),
+        "referencia_m": round(float(referencia), 3) if referencia is not None else None,
+        "min_solape": float(args.min_solape),
+        "modelo": "nisar_calibrado" if es_nisar else "clasico",
+    }
+    if es_nisar:
+        parametros.update({
+            "despues_cross_max_db": NISAR_AGUA_CROSS_MAX,
+            "despues_co_max_db": NISAR_AGUA_CO_MAX,
+            "antes_oscuro_cross_max_db": NISAR_OSCURO_ANTES_CROSS_MAX,
+            "antes_oscuro_co_max_db": NISAR_OSCURO_ANTES_CO_MAX,
+            "permanente_antes_cross_max_db": NISAR_PERMANENTE_ANTES_CROSS_MAX,
+            "permanente_antes_co_max_db": NISAR_PERMANENTE_ANTES_CO_MAX,
+            "permanente_despues_cross_max_db": NISAR_PERMANENTE_DESPUES_CROSS_MAX,
+            "permanente_despues_co_max_db": NISAR_PERMANENTE_DESPUES_CO_MAX,
+        })
+    limitaciones = [
+        "Screening de dos fechas: el cambio puede incluir lluvia, humedad y cultivos.",
+    ]
+    if dem is not None:
+        limitaciones.extend([
+            "El terreno susceptible es una extensión de peligro por DEM y HAND, no agua observada.",
+            "GLO-30 es un modelo de superficie (edificios y dosel): la profundidad es relativa.",
+        ])
+    else:
+        limitaciones.append(
+            "Sin DEM ni altura de río: solo agua observada por radar; no se estima terreno susceptible."
+        )
+    if es_nisar:
+        limitaciones.append(
+            "Umbrales NISAR calibrados contra NDWI Sentinel-2 (2026-08-27 / 2026-12-13) en una caja de Paraguay; no es validación de campo."
+        )
+    limitaciones.extend([
+        "Open Buildings indica presencia de construcción, no ocupación ni daño.",
+        "La banda ±2 dB muestra cuánto depende el resultado del umbral de caída.",
+    ])
     manifiesto = {
         "producto": "inundacion",
         "fuente": args.fuente,
@@ -600,20 +733,7 @@ def analizar(args) -> dict:
         "bbox": [float(v) for v in bounds],
         "grilla": {"crs": crs, "shape": list(shape), "mpp": round(mpp, 3),
                    "transform": list(transform)[:6]},
-        "parametros": {
-            "speckle": args.speckle,
-            "umbral_db": -abs(float(args.umbral)),
-            "despues_max_db": float(args.despues_max),
-            "min_px": int(args.min_px),
-            "subida_m": float(args.subida),
-            "max_hand_m": float(args.max_hand),
-            "max_media_m": float(args.max_media),
-            "max_componente_m": float(args.max_componente),
-            "margen_estable_m": float(args.margen_estable),
-            "corrimiento_db": round(corrimiento, 3),
-            "referencia_m": round(float(referencia), 3) if referencia is not None else None,
-            "min_solape": float(args.min_solape),
-        },
+        "parametros": parametros,
         "dem": dem_meta,
         "areas_km2": areas,
         "conteos_px": {
@@ -628,13 +748,7 @@ def analizar(args) -> dict:
         "sensibilidad_km2": banda,
         "edificios": edificios_meta,
         "pk": [ancho, alto],
-        "limitaciones": [
-            "Screening de dos fechas: el cambio puede incluir lluvia, humedad y cultivos.",
-            "El terreno susceptible es una extensión de peligro por DEM y HAND, no agua observada.",
-            "GLO-30 es un modelo de superficie (edificios y dosel): la profundidad es relativa.",
-            "Open Buildings indica presencia de construcción, no ocupación ni daño.",
-            "Los umbrales son priors; la banda ±2 dB muestra cuánto depende el resultado.",
-        ],
+        "limitaciones": limitaciones,
     }
     with_path = Path(args.json) if getattr(args, "json", None) else salida_json
     with_path.parent.mkdir(parents=True, exist_ok=True)
@@ -665,9 +779,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--px", type=int, default=2000)
     ap.add_argument("--speckle", choices=["lee", "mediana", "none"], default="lee")
     ap.add_argument("--umbral", type=float, default=2.5,
-                    help="caída mínima del cross-pol entre fechas (dB, positivo)")
+                    help="caída mínima entre fechas (dB, positivo); en NISAR se pide en HV y HH")
     ap.add_argument("--despues-max", dest="despues_max", type=float, default=-16.0,
-                    help="cross-pol máximo del después para un píxel de agua (dB)")
+                    help="cross-pol máximo del después para agua (dB); solo fuente sentinel1")
     ap.add_argument("--min-px", dest="min_px", type=int, default=4)
     ap.add_argument("--subida", type=float, default=4.6,
                     help="subida asumida del nivel de agua sobre el antes (m)")
