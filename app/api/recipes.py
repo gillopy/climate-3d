@@ -2711,6 +2711,47 @@ def _nisar_en_disco(raiz: Path, coleccion: str, granulo: str) -> bool:
     return (raiz / coleccion / f"{granulo}.h5").is_file()
 
 
+def _nisar_unir_vecinos(
+    granulo: str,
+    url: str,
+    coleccion: str,
+    bbox: str,
+    raiz_h5: Path,
+    pasos: list[Step],
+    bandera: str,
+    etiqueta: str = "union",
+) -> list[str]:
+    """Banderas CLI para unir granulos vecinos de la misma pasada.
+
+    Pregunta por los frames que completan la caja cuando el granulo elegido
+    queda corto en el borde. Los que faltan en disco se agregan como pasos de
+    descarga antes del render. Si no hay red o ASF falla, devuelve solo lo que
+    ya este en disco (posiblemente nada) y el render sigue con el granulo solo.
+    """
+    try:
+        from app.api import nisar as nisar_api
+
+        vecinos = nisar_api.vecinos_granulo(granulo, bbox, coleccion)
+    except Exception:  # noqa: BLE001 - sin red se analiza el granulo elegido
+        return []
+    flags: list[str] = []
+    vistos: set[str] = set()
+    for vecino in vecinos or []:
+        vid = str(vecino.get("id") or "").strip()
+        if not vid or vid == granulo or vid in vistos:
+            continue
+        vistos.add(vid)
+        vurl = str(vecino.get("url") or "").strip()
+        vcol = _nisar_coleccion(vurl, str(vecino.get("coleccion") or coleccion))
+        vh5 = raiz_h5 / vcol / f"{vid}.h5"
+        if not _nisar_en_disco(raiz_h5, vcol, vid):
+            if not vurl.startswith("https://"):
+                continue
+            pasos.append(_nisar_descarga(vid, vurl, vcol, raiz_h5, etiqueta))
+        flags.extend([bandera, str(vh5)])
+    return flags
+
+
 def _nisar_escenas(params: dict[str, Any]) -> list[dict[str, str]]:
     """Fechas extra de la serie: ``[{"id","url","coleccion"}]`` en un JSON.
 
@@ -3007,6 +3048,20 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
     geojson = str(RAIZ_REPO / "datos" / "paraguay_gadm.json")
     bbox_final = f"{oeste:g},{sur:g},{este:g},{norte:g}"
 
+    unir_vecinos = bool(params.get("unir_vecinos")) and nivel == "GCOV" and producto in (
+        "recorte", "rvi", "agua", "geotiff", "fusion",
+        "inundacion", "incendio", "cambio",
+    )
+    flags_principales = (
+        _nisar_unir_vecinos(
+            granulo, url, coleccion, bbox_final, raiz_h5, pasos,
+            "--h5-extra", "union",
+        )
+        if unir_vecinos
+        and producto in ("recorte", "rvi", "agua", "geotiff", "fusion")
+        else []
+    )
+
     if producto == "rvi":
         render = Step(
             kind="render",
@@ -3014,6 +3069,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             script="prototipos/nisar_rvi.py",
             args=[
                 "--h5", str(h5),
+                *flags_principales,
                 "--bbox", bbox_final,
                 "--px", str(px),
                 "--out", str(work / f"nisar_rvi_{px}.png"),
@@ -3033,6 +3089,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             script="prototipos/nisar_agua.py",
             args=[
                 "--h5", str(h5),
+                *flags_principales,
                 "--bbox", bbox_final,
                 "--px", str(px),
                 "--hh-max", hh_max,
@@ -3107,6 +3164,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             script="prototipos/nisar_fusion.py",
             args=[
                 "--h5", str(h5),
+                *flags_principales,
                 "--bbox", bbox_final,
                 "--px", str(px_fusion),
                 "--dias", str(dias),
@@ -3141,6 +3199,20 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 f"La escena anterior {antes_granulo} no esta en disco y no trae una "
                 "URL https de descarga."
             )
+        extras_despues = (
+            _nisar_unir_vecinos(
+                granulo, url, coleccion, bbox_final, raiz_h5, pasos,
+                "--despues-extra", "union",
+            )
+            if unir_vecinos else []
+        )
+        extras_antes = (
+            _nisar_unir_vecinos(
+                antes_granulo, antes_url, antes_coleccion, bbox_final, raiz_h5,
+                pasos, "--antes-extra", "union",
+            )
+            if unir_vecinos else []
+        )
         px_inundacion = max(800, min(px, 2400))
         render = Step(
             kind="render",
@@ -3149,7 +3221,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             args=[
                 "--fuente", "nisar",
                 "--antes", str(h5_antes),
+                *extras_antes,
                 "--despues", str(h5),
+                *extras_despues,
                 "--bbox", bbox_final,
                 "--px", str(px_inundacion),
                 *_inundacion_args(params),
@@ -3186,6 +3260,20 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 "URL https de descarga."
             )
 
+        extras_despues = (
+            _nisar_unir_vecinos(
+                granulo, url, coleccion, bbox_final, raiz_h5, pasos,
+                "--despues-extra", "union",
+            )
+            if unir_vecinos else []
+        )
+        extras_antes = (
+            _nisar_unir_vecinos(
+                antes_granulo, antes_url, antes_coleccion, bbox_final, raiz_h5,
+                pasos, "--antes-extra", "union",
+            )
+            if unir_vecinos else []
+        )
         try:
             umbral = max(0.5, min(abs(float(params.get("umbral", 3.0))), 20.0))
         except (TypeError, ValueError):
@@ -3266,7 +3354,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 script="prototipos/nisar_cambio.py",
                 args=[
                     "--antes", str(h5_antes),
+                    *extras_antes,
                     "--despues", str(h5),
+                    *extras_despues,
                     "--bbox", bbox_final,
                     "--px", str(px),
                     "--modo", modo_cambio,
@@ -3327,7 +3417,9 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
                 script="prototipos/nisar_incendio.py",
                 args=[
                     "--antes", str(h5_antes),
+                    *extras_antes,
                     "--despues", str(h5),
+                    *extras_despues,
                     "--bbox", bbox_final,
                     "--px", str(px),
                     "--umbral", f"{umbral:g}",
@@ -3423,6 +3515,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             script="prototipos/nisar_geotiff.py",
             args=[
                 "--h5", str(h5),
+                *flags_principales,
                 "--bbox", bbox_final,
                 "--pol", pol,
                 "--px", str(px),
@@ -3445,6 +3538,7 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             script="prototipos/poster_nisar.py",
             args=[
                 "--h5", str(h5),
+                *flags_principales,
                 "--bbox", bbox_final,
                 "--pol", pol,
                 "--modo", modo,

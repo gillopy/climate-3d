@@ -92,9 +92,21 @@ def _a_grilla(datos: np.ndarray, origen_transform, origen_crs,
     return destino
 
 
-def leer_nisar(antes_h5: Path, despues_h5: Path, bbox: str, px: int) -> dict:
-    """Par NISAR GCOV en la grilla del "después": cross=HV, co=HH."""
-    with nisar.Escena(despues_h5) as despues, nisar.Escena(antes_h5) as antes:
+def leer_nisar(
+    antes_h5: Path,
+    despues_h5: Path,
+    bbox: str,
+    px: int,
+    antes_extras: list[str] | tuple[str, ...] = (),
+    despues_extras: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """Par NISAR GCOV en la grilla del "después": cross=HV, co=HH.
+
+    Si la caja cruza dos frames de la misma pasada, ``*_extras`` trae los
+    granulos vecinos y ``nisar.abrir`` arma el mosaico en una sola grilla.
+    """
+    with nisar.abrir([despues_h5, *despues_extras]) as despues, \
+            nisar.abrir([antes_h5, *antes_extras]) as antes:
         for escena, etiqueta in ((antes, "antes"), (despues, "después")):
             if "HH" not in escena.pols or "HV" not in escena.pols:
                 raise SystemExit(
@@ -129,9 +141,13 @@ def leer_nisar(antes_h5: Path, despues_h5: Path, bbox: str, px: int) -> dict:
             "meta": {
                 "fuente": "NISAR L2 GCOV (L-band)",
                 "antes": {"id": antes.ruta.stem, "fecha": antes.fecha,
-                          "madurez": antes.madurez, "crid": antes.crid},
+                          "madurez": antes.madurez, "crid": antes.crid,
+                          "escenas": list(getattr(antes, "escenas_ids",
+                                                  [antes.ruta.stem]))},
                 "despues": {"id": despues.ruta.stem, "fecha": despues.fecha,
-                            "madurez": despues.madurez, "crid": despues.crid},
+                            "madurez": despues.madurez, "crid": despues.crid,
+                            "escenas": list(getattr(despues, "escenas_ids",
+                                                    [despues.ruta.stem]))},
                 "polarizaciones": {"cross": "HV", "co": "HH"},
             },
         }
@@ -311,7 +327,11 @@ def analizar(args) -> dict:
     print(f"[box ] {', '.join(f'{v:.5f}' for v in bounds)} · {px} px")
 
     if args.fuente == "nisar":
-        datos = leer_nisar(Path(args.antes), Path(args.despues), args.bbox, px)
+        datos = leer_nisar(
+            Path(args.antes), Path(args.despues), args.bbox, px,
+            antes_extras=list(getattr(args, "antes_extra", None) or []),
+            despues_extras=list(getattr(args, "despues_extra", None) or []),
+        )
     elif args.fuente == "sentinel1":
         if not args.antes_id or not args.despues_id:
             raise SystemExit("La fuente sentinel1 necesita --antes-id y --despues-id.")
@@ -632,7 +652,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--fuente", choices=["nisar", "sentinel1"], default="nisar")
     ap.add_argument("--antes", default=None, help="HDF5 GCOV del antes (fuente nisar)")
+    ap.add_argument("--antes-extra", dest="antes_extra", action="append", default=[],
+                    help="otro granulo del antes de la misma pasada (repetible)")
     ap.add_argument("--despues", default=None, help="HDF5 GCOV del después (fuente nisar)")
+    ap.add_argument("--despues-extra", dest="despues_extra", action="append", default=[],
+                    help="otro granulo del despues de la misma pasada (repetible)")
     ap.add_argument("--antes-id", dest="antes_id", default=None,
                     help="item sentinel-1-rtc del antes")
     ap.add_argument("--despues-id", dest="despues_id", default=None,

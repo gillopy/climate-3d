@@ -454,6 +454,310 @@ class Escena:
         )
 
 
+def _paso_grilla(coords: np.ndarray) -> float:
+    """Espaciado nativo regular de una coordenada (mediana de diferencias)."""
+    coords = np.asarray(coords, dtype=np.float64).ravel()
+    if coords.size < 2:
+        return 0.0
+    muestra = coords[: min(coords.size, 2000)]
+    return float(np.median(np.abs(np.diff(muestra))))
+
+
+def _tramo_eje(
+    lat0: int,
+    signo: int,
+    nativo: int,
+    objetivo_inicio: int,
+    objetivo_paso: int,
+    objetivo_total: int,
+) -> dict | None:
+    """Índices del eje en una escena que caen en la grilla objetivo del mosaico.
+
+    ``lat0`` es el índice de la grilla común del píxel 0 de la escena y
+    ``signo`` (+1/-1) cómo avanza ese índice al avanzar el índice nativo.
+    Devuelve el slice sobre el HDF5 (siempre con paso positivo), si hay que
+    invertir el arreglo leído y el bloque que ocupa en la salida.
+    """
+    if signo > 0:
+        base = objetivo_inicio - lat0
+        kmin = max(0, int(math.ceil(-base / objetivo_paso)))
+        kmax = min(
+            objetivo_total - 1,
+            int(math.floor((nativo - 1 - base) / objetivo_paso)),
+        )
+        if kmin > kmax:
+            return None
+        j0 = base + kmin * objetivo_paso
+        cuenta = kmax - kmin + 1
+        return {
+            "slice": slice(j0, j0 + (cuenta - 1) * objetivo_paso + 1, objetivo_paso),
+            "invertir": False,
+            "out0": kmin,
+            "cuenta": cuenta,
+        }
+    base = lat0 - objetivo_inicio
+    kmin = max(0, int(math.ceil((base - (nativo - 1)) / objetivo_paso)))
+    kmax = min(objetivo_total - 1, int(math.floor(base / objetivo_paso)))
+    if kmin > kmax:
+        return None
+    jmin = base - kmax * objetivo_paso
+    cuenta = kmax - kmin + 1
+    return {
+        "slice": slice(jmin, jmin + (cuenta - 1) * objetivo_paso + 1, objetivo_paso),
+        "invertir": True,
+        "out0": kmin,
+        "cuenta": cuenta,
+    }
+
+
+class Mosaico:
+    """Varias escenas GCOV de la misma pasada como una sola grilla.
+
+    NISAR parte cada pasada en frames a lo largo de la órbita. Cuando la caja
+    cruza el borde de dos frames, este lector abre todas las escenas y devuelve
+    un único ``Recorte`` en la grilla UTM común (donde se solapan promedia la
+    potencia válida de cada escena). Usar como context manager, igual que
+    ``Escena``: los productos llaman a ``recortar`` sin saber cuántas hay.
+    """
+
+    def __init__(self, rutas: list[str | Path]) -> None:
+        self.escenas = [Escena(ruta) for ruta in rutas]
+        if not self.escenas:
+            raise SystemExit("No hay escenas NISAR para unir.")
+        base = self.escenas[0]
+        self.ruta = base.ruta
+        self.epsg = base.epsg
+        self.pols = list(base.pols)
+        self.fecha = base.fecha
+        self.track = base.track
+        self.frame = base.frame
+        self.banda = base.banda
+        self.grupo = base.grupo
+        self.x = base.x
+        self.y = base.y
+        self.escenas_ids = [escena.ruta.stem for escena in self.escenas]
+
+    @property
+    def madurez(self) -> str:
+        return self.escenas[0].madurez
+
+    @property
+    def crid(self) -> str:
+        return self.escenas[0].crid
+
+    def __enter__(self) -> "Mosaico":
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.cerrar()
+
+    def cerrar(self) -> None:
+        for escena in self.escenas:
+            escena.cerrar()
+
+    def capa(self, pol: str):
+        return self.escenas[0].capa(pol)
+
+    def recortar(
+        self, pol: str, bbox: str, px: int = 2400, looks_min: float = 0.0
+    ) -> Recorte:
+        """Recorta la caja en la unión de las escenas, sobre una grilla común."""
+        oeste, sur, este, norte = caja(bbox)
+        base = self.escenas[0]
+        transformador = Transformer.from_crs(
+            "EPSG:4326", f"EPSG:{self.epsg}", always_xy=True
+        )
+        try:
+            bx0, by0, bx1, by1 = transformador.transform_bounds(
+                oeste, sur, este, norte, densify_pts=21
+            )
+        except Exception as exc:  # noqa: BLE001 - pyproj cambia el tipo
+            raise SystemExit(
+                f"No pude proyectar la caja a EPSG:{self.epsg}: {exc}"
+            ) from exc
+
+        dx = _paso_grilla(base.x)
+        dy = _paso_grilla(base.y)
+        if dx <= 0 or dy <= 0:
+            raise SystemExit("Las coordenadas de la grilla estan vacias.")
+        ax = float(np.min(base.x))
+        ay = float(np.max(base.y))
+
+        cubiertas = []
+        for escena in self.escenas:
+            if escena.epsg != self.epsg:
+                print(
+                    f"aviso: {escena.ruta.name} esta en EPSG:{escena.epsg} y no se "
+                    f"une al mosaico EPSG:{self.epsg}"
+                )
+                continue
+            edx = _paso_grilla(escena.x)
+            edy = _paso_grilla(escena.y)
+            if (
+                abs(edx - dx) > 0.05 * max(dx, 1e-9)
+                or abs(edy - dy) > 0.05 * max(dy, 1e-9)
+            ):
+                print(
+                    f"aviso: {escena.ruta.name} tiene otro espaciado "
+                    f"({edx:g}/{edy:g} m) y no se une al mosaico ({dx:g}/{dy:g} m)"
+                )
+                continue
+            ix0 = max(bx0, float(np.min(escena.x)))
+            ix1 = min(bx1, float(np.max(escena.x)))
+            iy0 = max(by0, float(np.min(escena.y)))
+            iy1 = min(by1, float(np.max(escena.y)))
+            if ix0 > ix1 or iy0 > iy1:
+                continue
+            cubiertas.append((escena, ix0, iy0, ix1, iy1))
+
+        if not cubiertas:
+            raise SystemExit("La caja no intersecta ninguna de las escenas.")
+
+        ux0 = min(item[1] for item in cubiertas)
+        uy0 = min(item[2] for item in cubiertas)
+        ux1 = max(item[3] for item in cubiertas)
+        uy1 = max(item[4] for item in cubiertas)
+        c0 = int(math.ceil((ux0 - ax) / dx - 1e-6))
+        c1 = int(math.floor((ux1 - ax) / dx + 1e-6))
+        r0 = int(math.ceil((ay - uy1) / dy - 1e-6))
+        r1 = int(math.floor((ay - uy0) / dy + 1e-6))
+        if c1 < c0 or r1 < r0:
+            raise SystemExit("La caja no intersecta ninguna de las escenas.")
+
+        alto_full = r1 - r0 + 1
+        ancho_full = c1 - c0 + 1
+        tope = max(1, int(px * 1.5))
+        paso = max(1, int(math.ceil(max(alto_full, ancho_full) / tope)))
+        filas = np.arange(r0, r1 + 1, paso)
+        cols = np.arange(c0, c1 + 1, paso)
+        xs = ax + cols * dx
+        ys = ay - filas * dy
+        forma = (len(filas), len(cols))
+        suma = np.zeros(forma, dtype=np.float64)
+        cuenta = np.zeros(forma, dtype=np.float64)
+        validez_total = np.zeros(forma, dtype=bool)
+        looks_validos: list[float] = []
+
+        usadas: list[str] = []
+        for escena, *_ in cubiertas:
+            if pol not in escena.pols:
+                continue
+            x_lat0 = round((float(escena.x[0]) - ax) / dx)
+            signo_x = 1 if float(escena.x[-1]) >= float(escena.x[0]) else -1
+            tramo_x = _tramo_eje(
+                x_lat0, signo_x, len(escena.x), c0, paso, len(cols)
+            )
+            y_lat0 = round((ay - float(escena.y[0])) / dy)
+            signo_y = 1 if float(escena.y[-1]) <= float(escena.y[0]) else -1
+            tramo_y = _tramo_eje(
+                y_lat0, signo_y, len(escena.y), r0, paso, len(filas)
+            )
+            if tramo_x is None or tramo_y is None:
+                continue
+            sy = tramo_y["slice"]
+            sx = tramo_x["slice"]
+            datos = np.asarray(escena.capa(pol)[sy, sx], dtype=np.float32)
+            grupo = escena.grupo
+            mascara = (
+                np.asarray(grupo["mask"][sy, sx])
+                if "mask" in grupo
+                else np.ones(datos.shape, dtype=np.uint8)
+            )
+            excepcion = (
+                np.asarray(grupo["inputDataExceptionMask"][sy, sx])
+                if "inputDataExceptionMask" in grupo
+                else None
+            )
+            looks = (
+                np.asarray(grupo["numberOfLooks"][sy, sx], dtype=np.float32)
+                if "numberOfLooks" in grupo
+                else None
+            )
+            if tramo_y["invertir"]:
+                datos = np.flip(datos, axis=0)
+                mascara = np.flip(mascara, axis=0)
+                if excepcion is not None:
+                    excepcion = np.flip(excepcion, axis=0)
+                if looks is not None:
+                    looks = np.flip(looks, axis=0)
+            if tramo_x["invertir"]:
+                datos = np.flip(datos, axis=1)
+                mascara = np.flip(mascara, axis=1)
+                if excepcion is not None:
+                    excepcion = np.flip(excepcion, axis=1)
+                if looks is not None:
+                    looks = np.flip(looks, axis=1)
+            val = mascara_valida(
+                mascara, excepcion, looks, looks_min, escena.pols
+            )
+            datos = np.where(val, datos, np.nan)
+            oy0 = tramo_y["out0"]
+            ox0 = tramo_x["out0"]
+            sub = (slice(oy0, oy0 + tramo_y["cuenta"]),
+                   slice(ox0, ox0 + tramo_x["cuenta"]))
+            if datos.shape != (tramo_y["cuenta"], tramo_x["cuenta"]):
+                print(
+                    f"aviso: {escena.ruta.name} no alinea con la grilla del "
+                    "mosaico y se omite en esta caja"
+                )
+                continue
+            suma[sub] += np.where(val, datos, 0.0)
+            cuenta[sub] += val
+            validez_total[sub] |= val
+            if looks is not None and val.any():
+                mediana = float(np.nanmedian(looks[val]))
+                if np.isfinite(mediana):
+                    looks_validos.append(mediana)
+            usadas.append(escena.ruta.stem)
+
+        if not usadas:
+            raise SystemExit(
+                "Ninguna escena del mosaico tiene la polarizacion "
+                f"{pol} sobre la caja."
+            )
+        datos = np.full(forma, np.nan, dtype=np.float32)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            np.divide(suma, cuenta, out=datos, where=cuenta > 0)
+
+        pedido = max(1e-9, (bx1 - bx0) * (by1 - by0))
+        cubierto = max(0.0, float(xs[-1] - xs[0])) * max(0.0, float(ys[0] - ys[-1]))
+        fraccion = cubierto / pedido
+        if fraccion < 0.95:
+            print(
+                f"aviso: la caja cae {100.0 * fraccion:.0f}% dentro de las "
+                "escenas unidas; el resto queda afuera y se descarta."
+            )
+        if len(usadas) > 1:
+            print(f"mosaico de {len(usadas)} escenas: {', '.join(usadas)}")
+        return Recorte(
+            datos=datos,
+            xs=xs,
+            ys=ys,
+            epsg=self.epsg,
+            escena=f"{usadas[0]}+{len(usadas) - 1}" if len(usadas) > 1 else usadas[0],
+            paso=paso,
+            filas=forma[0],
+            columnas=forma[1],
+            validez=validez_total,
+            looks_mediana=(
+                float(np.nanmedian(looks_validos)) if looks_validos else float("nan")
+            ),
+        )
+
+
+def abrir(rutas: str | Path | list[str | Path]) -> Escena | Mosaico:
+    """Abre una escena (o varias unidas) con la misma interfaz de ``Escena``."""
+    if isinstance(rutas, (str, Path)):
+        lista = [Path(rutas)]
+    else:
+        lista = [Path(ruta) for ruta in rutas if ruta]
+    if not lista:
+        raise SystemExit("No hay escena NISAR para abrir.")
+    if len(lista) == 1:
+        return Escena(lista[0])
+    return Mosaico(lista)
+
+
 def compatibles(a: Recorte, b: Recorte) -> bool:
     """True si dos recortes comparten forma y extensión (misma grilla)."""
     if a.datos.shape != b.datos.shape:

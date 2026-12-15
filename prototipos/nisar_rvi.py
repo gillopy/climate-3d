@@ -48,6 +48,7 @@ def recortar_rvi(valores):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--h5", required=True, help="escena NISAR GCOV (.h5)")
+    ap.add_argument("--h5-extra", dest="h5_extra", action="append", default=[])
     ap.add_argument("--bbox", required=True, help="oeste,sur,este,norte")
     ap.add_argument("--px", type=int, default=2400)
     ap.add_argument(
@@ -63,8 +64,9 @@ def main() -> int:
     px = max(800, min(int(args.px), 4096))
     salida = Path(args.out)
 
-    print(f"abriendo {Path(args.h5).name}")
-    with nisar.Escena(args.h5) as escena:
+    rutas = [args.h5, *args.h5_extra]
+    print(f"abriendo {', '.join(Path(r).name for r in rutas)}")
+    with nisar.abrir(rutas) as escena:
         if "HH" not in escena.pols or "HV" not in escena.pols:
             raise SystemExit(
                 f"RVI necesita HH y HV; la escena tiene {', '.join(escena.pols) or 'ninguna'}."

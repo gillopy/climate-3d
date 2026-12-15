@@ -846,7 +846,9 @@ def _serie_cambio(args, px: int, salida: Path, looks_min: float) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--antes", default=None)
+    ap.add_argument("--antes-extra", dest="antes_extra", action="append", default=[])
     ap.add_argument("--despues", default=None)
+    ap.add_argument("--despues-extra", dest="despues_extra", action="append", default=[])
     ap.add_argument(
         "--serie",
         default=None,
@@ -1078,9 +1080,11 @@ def main() -> int:
     if not (args.antes and args.despues):
         raise SystemExit("Faltan --antes y --despues (o pasá --serie con 3+ fechas).")
 
-    print(f"abriendo antes={Path(args.antes).name}")
-    print(f"abriendo despues={Path(args.despues).name}")
-    with nisar.Escena(args.antes) as antes, nisar.Escena(args.despues) as despues:
+    rutas_antes = [args.antes, *args.antes_extra]
+    rutas_despues = [args.despues, *args.despues_extra]
+    print(f"abriendo antes={', '.join(Path(r).name for r in rutas_antes)}")
+    print(f"abriendo despues={', '.join(Path(r).name for r in rutas_despues)}")
+    with nisar.abrir(rutas_antes) as antes, nisar.abrir(rutas_despues) as despues:
         for escena, nombre in ((antes, "antes"), (despues, "despues")):
             if "HV" not in escena.pols:
                 raise SystemExit(f"La escena {nombre} no tiene HV.")
@@ -2303,6 +2307,8 @@ def main() -> int:
             **({"paneles": paneles_meta} if paneles_meta else {}),
             "antes": antes.ruta.stem,
             "despues": despues.ruta.stem,
+            "escenas_antes": list(getattr(antes, "escenas_ids", [antes.ruta.stem])),
+            "escenas_despues": list(getattr(despues, "escenas_ids", [despues.ruta.stem])),
             "fecha_antes": antes.fecha,
             "fecha_despues": despues.fecha,
             "coleccion_antes": antes.ruta.parent.name,

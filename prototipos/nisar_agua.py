@@ -59,6 +59,7 @@ def _umbral_hh(texto: str):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--h5", required=True)
+    ap.add_argument("--h5-extra", dest="h5_extra", action="append", default=[])
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=1400)
     ap.add_argument(
@@ -79,8 +80,9 @@ def main() -> int:
     hh_max_fijo = None if modo_auto else float(hh_max_arg)
     hv_max = float(args.hv_max)
 
-    print(f"abriendo {Path(args.h5).name}")
-    with nisar.Escena(args.h5) as escena:
+    rutas = [args.h5, *args.h5_extra]
+    print(f"abriendo {', '.join(Path(r).name for r in rutas)}")
+    with nisar.abrir(rutas) as escena:
         if "HH" not in escena.pols or "HV" not in escena.pols:
             raise SystemExit(
                 f"Agua necesita HH y HV; la escena tiene {', '.join(escena.pols) or 'ninguna'}."

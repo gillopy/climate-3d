@@ -63,7 +63,9 @@ def _bajar_focos(caja, desde: datetime, hasta: datetime, destino: Path):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--antes", required=True)
+    ap.add_argument("--antes-extra", dest="antes_extra", action="append", default=[])
     ap.add_argument("--despues", required=True)
+    ap.add_argument("--despues-extra", dest="despues_extra", action="append", default=[])
     ap.add_argument("--bbox", required=True)
     ap.add_argument("--px", type=int, default=1400)
     ap.add_argument("--umbral", type=float, default=3.0, help="caída mínima de HV en dB")
@@ -89,9 +91,11 @@ def main() -> int:
     hv_min = float(args.hv_min)
     oeste, sur, este, norte = nisar.caja(args.bbox)
 
-    print(f"abriendo antes={Path(args.antes).name}")
-    print(f"abriendo despues={Path(args.despues).name}")
-    with nisar.Escena(args.antes) as antes, nisar.Escena(args.despues) as despues:
+    rutas_antes = [args.antes, *args.antes_extra]
+    rutas_despues = [args.despues, *args.despues_extra]
+    print(f"abriendo antes={', '.join(Path(r).name for r in rutas_antes)}")
+    print(f"abriendo despues={', '.join(Path(r).name for r in rutas_despues)}")
+    with nisar.abrir(rutas_antes) as antes, nisar.abrir(rutas_despues) as despues:
         for escena, nombre in ((antes, "antes"), (despues, "despues")):
             if "HV" not in escena.pols:
                 raise SystemExit(f"La escena {nombre} no tiene HV.")

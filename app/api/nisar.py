@@ -32,8 +32,8 @@ BROWSE_PREFIX = "/BROWSE/"
 USER_AGENT = "climate3d-nisar/0.1 (+local)"
 MAX_BROWSE_BYTES = 40 * 1024 * 1024
 MAX_RESULTADOS = 500
-MAX_DIAS = 366
-MAX_DIAS_TIMELINE = 730
+MAX_DIAS = 3650
+MAX_DIAS_TIMELINE = 3650
 MAX_LADO_GRADOS = 20.0
 
 RAIZ_APP = Path(__file__).resolve().parents[1]
@@ -641,6 +641,149 @@ def _agua_fuente() -> str:
         return ""
 
 
+def vecinos_granulo(
+    granulo: str,
+    bbox: str,
+    coleccion: str = "",
+) -> list[dict[str, str]]:
+    """Granulos vecinos de la misma pasada que completan una caja en el borde.
+
+    Si el granulo elegido ya cubre la caja entera, no hace falta unir nada y
+    devuelve una lista vacia. Primero mira las copias locales de la misma
+    coleccion (sirven sin red); despues consulta ASF por la misma fecha y caja,
+    filtra mismo track/direccion/coleccion y descarta los que no aportan
+    cobertura fuera del granulo elegido.
+    """
+    oeste, sur, este, norte = _caja(bbox)
+    partes = _TRACK_FRAME.search(granulo or "")
+    fecha = _FECHA_NISAR.search(granulo or "")
+    if partes is None or fecha is None:
+        return []
+    pista = int(partes.group(2))
+    dia = fecha.group(1)
+    dia_iso = f"{dia[:4]}-{dia[4:6]}-{dia[6:]}"
+    coincidencia_dir = re.search(r"_\d{3}_\d{3}_([AD])_\d{3}_", granulo or "")
+    direccion = ""
+    if coincidencia_dir:
+        direccion = "ASCENDING" if coincidencia_dir.group(1) == "A" else "DESCENDING"
+
+    # 1) Copias locales de la misma pasada en la coleccion elegida.
+    locales: list[dict[str, str]] = []
+    try:
+        if coleccion:
+            carpeta = _raiz_nisar() / coleccion
+            if carpeta.is_dir():
+                for ruta in sorted(carpeta.glob("*.h5")):
+                    if ruta.stem == granulo:
+                        continue
+                    otro = _TRACK_FRAME.search(ruta.stem)
+                    otra_fecha = _FECHA_NISAR.search(ruta.stem)
+                    if otro is None or otra_fecha is None:
+                        continue
+                    if int(otro.group(2)) != pista or otra_fecha.group(1) != dia:
+                        continue
+                    dir_otro = re.search(
+                        r"_\d{3}_\d{3}_([AD])_\d{3}_", ruta.stem
+                    )
+                    if direccion and dir_otro:
+                        otra_dir = (
+                            "ASCENDING" if dir_otro.group(1) == "A" else "DESCENDING"
+                        )
+                        if otra_dir != direccion:
+                            continue
+                    locales.append(
+                        {"id": ruta.stem, "url": "", "coleccion": carpeta.name}
+                    )
+    except OSError:
+        pass
+
+    # 2) ASF: misma fecha y caja. Si el elegido ya cubre la caja, no se une nada.
+    remotos: list[dict[str, str]] = []
+    try:
+        datos = _json_asf(
+            {
+                "dataset": "NISAR",
+                "processingLevel": "GCOV",
+                "bbox": f"{oeste:g},{sur:g},{este:g},{norte:g}",
+                "start": dia_iso,
+                # ASF trata `end` como exclusivo: el mismo dia devuelve 0.
+                "end": (
+                    date.fromisoformat(dia_iso) + timedelta(days=1)
+                ).isoformat(),
+                "output": "geojson",
+                "maxResults": "50",
+            }
+        )
+        features = datos.get("features") if isinstance(datos, dict) else None
+        try:
+            from shapely.geometry import box as shapely_box, shape as shapely_shape
+        except Exception:  # noqa: BLE001 - sin shapely queda el filtro por metadatos
+            shapely_box = shapely_shape = None
+        caja_geom = shapely_box(oeste, sur, este, norte) if shapely_box else None
+        filas: list[tuple[str, dict, Any]] = []
+        elegida_geom = None
+        for feature in features or []:
+            if not isinstance(feature, dict):
+                continue
+            props = feature.get("properties") or {}
+            gid = str(props.get("fileID") or props.get("sceneName") or "")
+            if not gid:
+                continue
+            geom = None
+            if shapely_shape is not None and caja_geom is not None:
+                try:
+                    geom = shapely_shape(feature.get("geometry") or {})
+                except Exception:  # noqa: BLE001
+                    geom = None
+            filas.append((gid, props, geom))
+            if gid == granulo:
+                elegida_geom = geom
+        if (
+            elegida_geom is not None
+            and caja_geom is not None
+            and elegida_geom.covers(caja_geom)
+        ):
+            return []
+        for gid, props, geom in filas:
+            if gid == granulo:
+                continue
+            if _entero(props.get("pathNumber")) != pista:
+                continue
+            if direccion and str(props.get("flightDirection") or "") != direccion:
+                continue
+            if str(props.get("startTime") or "")[:10] != dia_iso:
+                continue
+            if str(props.get("processingLevel") or "").upper() != "GCOV":
+                continue
+            url = str(props.get("url") or "")
+            col = str(props.get("collectionName") or "")
+            if not col and "/NISAR/" in url:
+                col = url.split("/NISAR/", 1)[1].split("/", 1)[0]
+            if coleccion and col and col != coleccion:
+                continue
+            if geom is not None and caja_geom is not None:
+                if not geom.intersects(caja_geom):
+                    continue
+                if elegida_geom is not None:
+                    resto = caja_geom.difference(elegida_geom)
+                    if resto.is_empty or not geom.intersects(resto):
+                        continue
+            remotos.append(
+                {"id": gid, "url": url, "coleccion": col or coleccion}
+            )
+    except Exception:  # noqa: BLE001 - sin red quedan los vecinos locales
+        pass
+
+    salida: dict[str, dict[str, str]] = {}
+    for item in locales:
+        salida[item["id"]] = item
+    for item in remotos:
+        previo = salida.get(item["id"])
+        if previo is None or (not previo.get("url") and item.get("url")):
+            salida[item["id"]] = item
+    return list(salida.values())
+
+
 # --- endpoints ----------------------------------------------------------
 @router.get("/catalog", response_model=NisarCatalog)
 def catalogo() -> NisarCatalog:
@@ -677,7 +820,8 @@ def buscar(
         "processingLevel": nivel,
         "bbox": f"{oeste:g},{sur:g},{este:g},{norte:g}",
         "start": desde.isoformat(),
-        "end": hasta.isoformat(),
+        # ASF trata `end` como exclusivo: sumar un dia incluye la fecha final.
+        "end": (hasta + timedelta(days=1)).isoformat(),
     }
     if pol:
         base["mainBandPolarization"] = pol
@@ -763,7 +907,8 @@ def linea_de_tiempo(
         "relativeOrbit": str(track),
         "frame": str(frame),
         "start": desde.isoformat(),
-        "end": hasta.isoformat(),
+        # ASF trata `end` como exclusivo: sumar un dia incluye la fecha final.
+        "end": (hasta + timedelta(days=1)).isoformat(),
     }
     datos = _json_asf({**base, "output": "geojson", "maxResults": str(max_resultados)})
     features = datos.get("features") if isinstance(datos, dict) else None

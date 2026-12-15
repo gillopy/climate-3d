@@ -310,6 +310,13 @@ def _fecha_granulo(nombre: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--h5", required=True, help="escena NISAR GCOV (.h5)")
+    ap.add_argument(
+        "--h5-extra",
+        dest="h5_extra",
+        action="append",
+        default=[],
+        help="otro granulo de la misma pasada para unir (repetible)",
+    )
     ap.add_argument("--bbox", required=True, help="oeste,sur,este,norte en grados")
     ap.add_argument("--pol", default="auto", choices=("auto", "HH", "HV", "VV", "VH"))
     ap.add_argument("--modo", default="gris", choices=("gris", "color"))
@@ -326,65 +333,25 @@ def main() -> int:
     )
     args = ap.parse_args(kit.argv_bbox(sys.argv[1:]))
 
-    h5 = Path(args.h5)
-    if not h5.is_file():
-        raise SystemExit(f"No existe la escena: {h5}")
+    rutas = [Path(args.h5), *[Path(valor) for valor in (args.h5_extra or [])]]
+    for ruta in rutas:
+        if not ruta.is_file():
+            raise SystemExit(f"No existe la escena: {ruta}")
     oeste, sur, este, norte = _caja(args.bbox)
     px = max(800, min(int(args.px), 4096))
     salida = Path(args.out)
     salida.parent.mkdir(parents=True, exist_ok=True)
 
-    print(f"abriendo {h5.name}")
-    with h5py.File(h5, "r") as f:
-        grupo, banda = _grupo(f)
-        epsg = _epsg(grupo)
-        disponibles = _polarizaciones(grupo)
+    for ruta in rutas:
+        print(f"abriendo {ruta.name}")
+    # `abrir` devuelve una Escena o un Mosaico si la caja cruza dos frames de la
+    # misma pasada; los dos exponen `pols`, `epsg`, `banda` y `recortar`.
+    with kit.abrir(rutas) as escena:
+        epsg = escena.epsg
+        banda = escena.banda
+        disponibles = list(escena.pols)
         if not disponibles:
             raise SystemExit("La escena no declara polarizaciones.")
-
-        x = np.asarray(grupo["xCoordinates"][()], dtype=np.float64).ravel()
-        y = np.asarray(grupo["yCoordinates"][()], dtype=np.float64).ravel()
-        if x.size < 2 or y.size < 2:
-            raise SystemExit("Las coordenadas de la grilla estan vacias.")
-
-        transformador = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
-        try:
-            x_min, y_min, x_max, y_max = transformador.transform_bounds(
-                oeste, sur, este, norte, densify_pts=21
-            )
-        except Exception as exc:  # noqa: BLE001 - pyproj cambia el tipo de error
-            raise SystemExit(f"No pude proyectar la caja a EPSG:{epsg}: {exc}") from exc
-        ventana_x = _ventana(x, x_min, x_max)
-        ventana_y = _ventana(y, y_min, y_max)
-        if ventana_x is None or ventana_y is None:
-            raise SystemExit(
-                "La caja no intersecta esta escena. Revisa el poligono del granulo."
-            )
-        c0, c1 = ventana_x
-        r0, r1 = ventana_y
-        print(
-            f"proyeccion EPSG:{epsg} | {banda} | "
-            f"recorte {r1 - r0}x{c1 - c0} px nativos | pols {', '.join(disponibles)}"
-        )
-
-        # Crudo por defecto: el pixel nativo es lo que mas detalle tiene. El
-        # multilook (--ventana N, o 0 = ~90 m) es opcional, para mapas de contexto.
-        mpp_nativo = abs(float(x[min(c0 + 1, x.size - 1)] - x[c0]))
-        paso_lectura = max(
-            1, int(math.ceil(max(r1 - r0, c1 - c0) / max(1, int(px * 1.5))))
-        )
-        if args.ventana == 0:
-            ventana = kit.ventana_para(mpp_nativo * paso_lectura, metros=90.0)
-        else:
-            ventana = max(1, int(args.ventana))
-        if ventana % 2 == 0:
-            ventana += 1
-        resolucion = (
-            f"multilook {ventana}x{ventana} (~{ventana * mpp_nativo * paso_lectura:.0f} m)"
-            if ventana > 1
-            else "crudo (sin filtro)"
-        )
-        print(f"{resolucion} · {mpp_nativo:.0f} m/px nativos")
 
         if args.pol == "auto":
             elegidas = [p for p in ("HH", "HV") if p in disponibles]
@@ -393,16 +360,52 @@ def main() -> int:
         else:
             elegidas = [args.pol]
             if args.pol not in disponibles:
-                raise SystemExit(f"La escena no tiene {args.pol}; tiene {', '.join(disponibles)}.")
+                raise SystemExit(
+                    f"La escena no tiene {args.pol}; tiene {', '.join(disponibles)}."
+                )
 
         modo = args.modo
         if modo == "color" and len(elegidas) < 2:
             print("aviso: color necesita dos polarizaciones; cae a gris")
             modo = "gris"
 
+        recortes = {}
+        for pol in elegidas:
+            recortes[pol] = escena.recortar(pol, args.bbox, px)
+        referencia = recortes[elegidas[0]]
+        orientados = {}
+        xs = ys = None
+        for pol in elegidas:
+            datos_pol, xs, ys = kit.orientar(recortes[pol])
+            orientados[pol] = datos_pol
+        print(
+            f"proyeccion EPSG:{epsg} | {banda} | "
+            f"recorte {referencia.filas}x{referencia.columnas} px | "
+            f"pols {', '.join(disponibles)}"
+        )
+        mpp_salida = (
+            abs(float(xs[-1] - xs[0])) / max(1, len(xs) - 1)
+            if len(xs) > 1
+            else 0.0
+        )
+        paso_lectura = max(1, int(referencia.paso))
+        mpp_nativo = mpp_salida / paso_lectura if mpp_salida > 0 else 0.0
+        if args.ventana == 0:
+            ventana = kit.ventana_para(mpp_salida, metros=90.0)
+        else:
+            ventana = max(1, int(args.ventana))
+        if ventana % 2 == 0:
+            ventana += 1
+        resolucion = (
+            f"multilook {ventana}x{ventana} (~{ventana * mpp_salida:.0f} m)"
+            if ventana > 1
+            else "crudo (sin filtro)"
+        )
+        print(f"{resolucion} · {mpp_nativo:.0f} m/px nativos")
+
         if modo == "color":
-            hh = kit.multilook(_leer(_capa(grupo, elegidas[0]), r0, r1, c0, c1, px), ventana)
-            hv = kit.multilook(_leer(_capa(grupo, elegidas[1]), r0, r1, c0, c1, px), ventana)
+            hh = kit.multilook(orientados[elegidas[0]], ventana)
+            hv = kit.multilook(orientados[elegidas[1]], ventana)
             db_hh = _a_db(hh)
             db_hv = _a_db(hv)
             print(f"leyendo {elegidas[0]} + {elegidas[1]}")
@@ -419,7 +422,7 @@ def main() -> int:
             rango = f"dB {vmin:.1f} a {vmax:.1f}"
         else:
             pol = elegidas[0]
-            datos = kit.multilook(_leer(_capa(grupo, pol), r0, r1, c0, c1, px), ventana)
+            datos = kit.multilook(orientados[pol], ventana)
             db = _a_db(datos)
             print(f"leyendo {pol}")
             vmin, vmax = _limites(db, args.db_min, args.db_max)
@@ -430,24 +433,20 @@ def main() -> int:
             etiqueta = pol
             rango = f"dB {vmin:.1f} a {vmax:.1f}"
 
-        # La grilla puede venir al reves: se normaliza a oeste->este y norte->sur.
-        if x[c0] > x[c1 - 1]:
-            rgb = np.flip(rgb, axis=1)
-        if y[r0] < y[r1 - 1]:
-            rgb = np.flip(rgb, axis=0)
+        # `orientar` ya deja oeste->este y norte->sur (xs ascendente, ys descendente).
         alto, ancho = rgb.shape[:2]
         ancho_salida, alto_salida = _dimensiones(ancho, alto, px)
         img = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8), "RGB")
         img = img.resize((ancho_salida, alto_salida), Image.LANCZOS)
 
-        x0, x1 = float(min(x[c0], x[c1 - 1])), float(max(x[c0], x[c1 - 1]))
-        y0, y1 = float(min(y[r0], y[r1 - 1])), float(max(y[r0], y[r1 - 1]))
+        x0, x1 = float(min(xs[0], xs[-1])), float(max(xs[0], xs[-1]))
+        y0, y1 = float(min(ys[0], ys[-1])), float(max(ys[0], ys[-1]))
         metros_por_px = (x1 - x0) / max(1, ancho_salida - 1)
         _dibujar_escala(img, metros_por_px)
         if args.geojson:
             _dibujar_borde(img, Path(args.geojson), epsg, x0, x1, y0, y1)
 
-        fecha = _fecha_granulo(h5.stem)
+        fecha = _fecha_granulo(rutas[0].stem)
         pie1 = f"NISAR GCOV · {etiqueta} · {rango}"
         pie2 = (
             f"caja {oeste:g}, {sur:g}, {este:g}, {norte:g} · "
@@ -455,11 +454,14 @@ def main() -> int:
         )
         if fecha:
             pie2 += f" · {fecha}"
+        if len(rutas) > 1:
+            pie2 += f" · {len(rutas)} granulos unidos"
         img = _pie(img, [pie1, pie2])
         img.save(salida, "PNG", optimize=True)
 
     meta = {
-        "fuente": str(h5),
+        "fuente": str(rutas[0]),
+        "escenas": [ruta.name for ruta in rutas],
         "salida": str(salida),
         "bbox": [oeste, sur, este, norte],
         "epsg": epsg,
@@ -469,7 +471,7 @@ def main() -> int:
         "tamano": list(img.size),
         "metros_por_px": round(metros_por_px, 3),
         "multilook": ventana,
-        "multilook_m": round(ventana * mpp_nativo * paso_lectura, 1),
+        "multilook_m": round(ventana * mpp_salida, 1),
     }
     salida.with_suffix(".json").write_text(
         json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8"
