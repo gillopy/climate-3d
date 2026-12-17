@@ -29,9 +29,12 @@ for candidato in (RAIZ, RAIZ / "comun"):
 
 import inundacion as fc  # noqa: E402
 import nisar  # noqa: E402
+import optico  # noqa: E402
 import sentinel2_agua as s2  # noqa: E402
 
 PX_MAXIMO = 2400
+#: Opacidad del tinte de la máscara sobre la imagen color real (0 = invisible).
+ALFA_COLOR = 0.55
 
 AZUL_ESTABLE = np.array([29, 78, 216], dtype=np.uint8)
 AZUL_NUEVA = np.array([56, 189, 248], dtype=np.uint8)
@@ -156,7 +159,10 @@ def analizar(args) -> dict:
         raise SystemExit("La fecha anterior y la posterior no pueden ser la misma.")
     print(f"[box ] {', '.join(f'{v:.5f}' for v in bounds)} · {px} px · {nivel}")
 
-    datos = s2.leer_par(args.antes, args.despues, bounds, nivel=nivel, px=px)
+    color = bool(getattr(args, "color_real", False))
+    datos = s2.leer_par(
+        args.antes, args.despues, bounds, nivel=nivel, px=px, color=color
+    )
     ndwi_antes = datos["antes"]
     ndwi_despues = datos["despues"]
     transform = datos["transform"]
@@ -231,6 +237,113 @@ def analizar(args) -> dict:
              {"antes": corte_antes, "despues": corte_despues}, paneles)
     print(f"[png ] {paneles}")
 
+    # Color real opcional: B04/B03/B02 de las mismas pasadas, con la máscara
+    # solapada encima para mirar el agua en el contexto de la imagen.
+    color_meta: dict | None = None
+    if color:
+        capas_antes = datos.get("color_antes")
+        capas_despues = datos.get("color_despues")
+        escala_color = (
+            optico.escala_comun([capas_antes, capas_despues])
+            if capas_antes and capas_despues
+            else None
+        )
+        if capas_antes is None or capas_despues is None:
+            color_meta = {
+                "habilitado": False,
+                "motivo": "las bandas rojo/azul no vinieron en las dos fechas",
+            }
+            print("[color] aviso: sin color real en las dos fechas; queda solo la mascara")
+        elif escala_color is None:
+            color_meta = {
+                "habilitado": False,
+                "motivo": "sin reflectancia valida para estirar el color real",
+            }
+            print("[color] aviso: sin reflectancia valida para el color real")
+        else:
+            lo, hi = escala_color
+            rgb_antes = optico.estirar_rgb(capas_antes, lo, hi)
+            rgb_despues = optico.estirar_rgb(capas_despues, lo, hi)
+            sol_antes = s2.solapar_mascara(
+                rgb_antes, mascaras["antes"], AZUL_ESTABLE, ALFA_COLOR
+            )
+            sol_despues = s2.solapar_mascara(
+                rgb_despues, mascaras["despues"], AZUL_ESTABLE, ALFA_COLOR
+            )
+            sol_cambio = s2.solapar_mascara(
+                rgb_despues, mascaras["estable"], AZUL_ESTABLE, ALFA_COLOR
+            )
+            sol_cambio = s2.solapar_mascara(
+                sol_cambio, mascaras["nueva"], AZUL_NUEVA, ALFA_COLOR
+            )
+            sol_cambio = s2.solapar_mascara(
+                sol_cambio, mascaras["perdida"], NARANJA_PERDIDA, ALFA_COLOR
+            )
+            geo = dict(
+                epsg=int(crs.split(":")[-1]),
+                x0=min(x0, x1),
+                x1=max(x0, x1),
+                y0=min(y0, y1),
+                y1=max(y0, y1),
+            )
+
+            def _capa_color(nombre: str, rgb_capa, lineas_capa) -> str:
+                ruta_capa = salida.with_name(f"{salida.stem}_{nombre}.png")
+                nisar.guardar(rgb_capa, ruta_capa, lineas_capa, mpp, px, **geo)
+                return ruta_capa.name
+
+            nombre_antes = _capa_color(
+                "color_antes",
+                sol_antes,
+                [
+                    f"Sentinel-2 {nivel} · color real + agua antes · "
+                    f"{meta['antes']['fecha']}",
+                    f"agua antes {areas['agua_antes']:.1f} km² · azul = máscara de "
+                    f"agua (NDWI > {corte_antes:+.3f})",
+                    f"color real R/G/B (B04/B03/B02) · {mpp:.0f} m/px · "
+                    "máscara óptica, no validada",
+                ],
+            )
+            nombre_despues = _capa_color(
+                "color_despues",
+                sol_despues,
+                [
+                    f"Sentinel-2 {nivel} · color real + agua después · "
+                    f"{meta['despues']['fecha']}",
+                    f"agua después {areas['agua_despues']:.1f} km² · azul = máscara de "
+                    f"agua (NDWI > {corte_despues:+.3f})",
+                    f"color real R/G/B (B04/B03/B02) · {mpp:.0f} m/px · "
+                    "máscara óptica, no validada",
+                ],
+            )
+            nombre_cambio = _capa_color(
+                "color_cambio",
+                sol_cambio,
+                [
+                    f"Sentinel-2 {nivel} · color real + cambio de agua · "
+                    f"{meta['antes']['fecha']} -> {meta['despues']['fecha']}",
+                    f"nueva {areas['nueva']:.1f} km² (celeste) · perdida "
+                    f"{areas['perdida']:.1f} km² (naranja) · estable "
+                    f"{areas['estable']:.1f} km² (azul)",
+                    f"color real R/G/B (B04/B03/B02) del después · {mpp:.0f} m/px",
+                ],
+            )
+            color_meta = {
+                "habilitado": True,
+                "bandas": ["red", "green", "blue"],
+                "estire": [round(float(lo), 4), round(float(hi), 4)],
+                "alfa": ALFA_COLOR,
+                "archivos": {
+                    "antes": nombre_antes,
+                    "despues": nombre_despues,
+                    "cambio": nombre_cambio,
+                },
+            }
+            print(
+                f"[color] color real + máscara: {nombre_antes}, "
+                f"{nombre_despues}, {nombre_cambio}"
+            )
+
     validos_ambos = max(1, conteos["validos_ambos"])
     manifiesto = {
         "producto": "s2_agua",
@@ -263,6 +376,7 @@ def analizar(args) -> dict:
         },
         "conteos_px": conteos,
         "vector": conteos_vec,
+        **({"color_real": color_meta} if color_meta else {}),
         "pk": [img_ancho, img_alto],
         "limitaciones": [
             "Screening óptico de dos fechas: nubes, sombras y humedad del suelo pueden dar agua falsa.",
@@ -289,6 +403,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="'auto' (Otsu por fecha) o numero fijo entre -1 y 1")
     ap.add_argument("--min-px", dest="min_px", type=int, default=100,
                     help="componentes menores a este numero de pixeles se descartan")
+    ap.add_argument(
+        "--color-real",
+        dest="color_real",
+        action="store_true",
+        help="solapa la máscara de agua sobre una imagen color real (B04/B03/B02)",
+    )
     ap.add_argument("--out", required=True)
     ap.add_argument("--json", default=None)
     args = ap.parse_args(nisar.argv_bbox(argv if argv is not None else sys.argv[1:]))

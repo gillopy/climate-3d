@@ -7,6 +7,7 @@ en las corridas manuales.
 """
 from __future__ import annotations
 
+import importlib.util
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,20 @@ except ImportError:  # pragma: no cover - faltan dependencias del venv
 CAJA = "-57.739334,-25.427772,-57.575912,-25.233827"
 ANTES = "S2B_21JVM_20261211_0_L2A"
 DESPUES = "S2C_21JVM_20261213_0_L2A"
+
+
+def _cargar_modulo(nombre: str, ruta: Path):
+    especificacion = importlib.util.spec_from_file_location(nombre, ruta)
+    modulo = importlib.util.module_from_spec(especificacion)
+    sys.modules[nombre] = modulo
+    especificacion.loader.exec_module(modulo)
+    return modulo
+
+
+try:
+    s2_agua_proto = _cargar_modulo("s2_agua_proto", RAIZ / "prototipos" / "s2_agua.py")
+except Exception:  # pragma: no cover - faltan dependencias del venv
+    s2_agua_proto = None
 
 
 class Nucleo(unittest.TestCase):
@@ -163,6 +178,48 @@ class Nucleo(unittest.TestCase):
         self.assertAlmostEqual(stats["areas_km2"]["perdida"], 0.002, places=4)
         self.assertAlmostEqual(stats["areas_km2"]["agua_antes"], 0.002, places=4)
 
+    def test_capas_color_devuelve_reflectancia_y_omite_lo_invalido(self):
+        item = SimpleNamespace(
+            id="x",
+            properties={
+                "earthsearch:boa_offset_applied": True,
+                "s2:product_type": "S2MSI2A",
+            },
+            assets={
+                asset: SimpleNamespace(
+                    extra_fields={"raster:bands": [{"scale": 0.0001, "offset": 0.0}]}
+                )
+                for asset in ("red", "green", "blue")
+            },
+        )
+        dn = np.full((2, 2), 2000, dtype="float32")
+        valida = np.array([[True, False], [True, True]])
+
+        capas = s2.capas_color(
+            {"red": dn, "green": dn * 10, "blue": dn * 100}, item, valida
+        )
+
+        self.assertIsNotNone(capas)
+        self.assertAlmostEqual(float(capas["R"][0, 0]), 0.2, places=5)
+        self.assertAlmostEqual(float(capas["G"][0, 0]), 2.0, places=5)
+        self.assertAlmostEqual(float(capas["B"][0, 0]), 20.0, places=5)
+        self.assertTrue(np.isnan(capas["R"][0, 1]))
+        self.assertIsNone(s2.capas_color({"red": dn, "green": dn}, item, valida))
+
+    def test_solapar_mascara_mezcla_solo_donde_hay_agua(self):
+        rgb = np.full((2, 2, 3), 100, dtype=np.uint8)
+        mascara = np.array([[True, False], [False, False]])
+
+        salida = s2.solapar_mascara(rgb, mascara, (200, 0, 0), alfa=0.5)
+
+        self.assertEqual(salida.shape, rgb.shape)
+        self.assertEqual(salida.dtype, np.uint8)
+        np.testing.assert_array_equal(salida[0, 1], rgb[0, 1])
+        np.testing.assert_array_equal(salida[1, 1], rgb[1, 1])
+        np.testing.assert_array_equal(
+            salida[0, 0], np.array([150, 50, 50], dtype=np.uint8)
+        )
+
     def test_comparar_excluye_pixeles_sin_dato_en_una_fecha(self):
         from rasterio.transform import from_origin
 
@@ -255,6 +312,100 @@ class RecetaS2(unittest.TestCase):
             _s2_instante("S2C_21JVM_20261213_0_L2A", "2026-12-13T13:59:45+00:00"),
             "20261213135945",
         )
+
+    def test_s2_color_real_pasa_la_bandera(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            con = planear(
+                "nisar_render", {**self._base(), "s2_color_real": True}, Path(carpeta)
+            )
+            sin = planear("nisar_render", self._base(), Path(carpeta))
+        self.assertIn("--color-real", con.pasos[0].args)
+        self.assertNotIn("--color-real", sin.pasos[0].args)
+
+
+@unittest.skipIf(s2_agua_proto is None, "s2_agua necesita el venv del pipeline")
+class ColorRealS2(unittest.TestCase):
+    """Salidas del solape de la máscara sobre color real, sin red."""
+
+    def _datos(self):
+        from rasterio.transform import from_origin
+
+        alto, ancho = 12, 16
+        ndwi_antes = np.full((alto, ancho), -0.4, dtype="float32")
+        ndwi_despues = np.full((alto, ancho), -0.4, dtype="float32")
+        ndwi_antes[2:5, 2:6] = 0.5      # 12 px de agua antes
+        ndwi_despues[2:5, 2:8] = 0.5    # 18 px después: 6 nuevos
+
+        def color(valor):
+            return {
+                "R": np.full((alto, ancho), valor, dtype="float32"),
+                "G": np.full((alto, ancho), valor * 0.8, dtype="float32"),
+                "B": np.full((alto, ancho), valor * 0.5, dtype="float32"),
+            }
+
+        return {
+            "antes": ndwi_antes,
+            "despues": ndwi_despues,
+            "transform": from_origin(0.0, 120.0, 10.0, 10.0),
+            "crs": "EPSG:32721",
+            "shape": (alto, ancho),
+            "mpp": 10.0,
+            "meta": {
+                "fuente": "test",
+                "nivel": "L2A",
+                "coleccion_stac": "sentinel-2-l2a",
+                "antes": {"id": "A", "ids": ["A"], "datetime": "", "fecha": "2026-09-16", "tiles": 1, "nube": 0.0},
+                "despues": {"id": "B", "ids": ["B"], "datetime": "", "fecha": "2026-12-13", "tiles": 1, "nube": 0.0},
+            },
+            "color_antes": color(0.25),
+            "color_despues": color(0.3),
+        }
+
+    def _args(self, salida: Path, color_real: bool):
+        return SimpleNamespace(
+            nivel="L2A",
+            antes="A",
+            despues="B",
+            bbox="-57.7,-25.4,-57.6,-25.2",
+            px=800,
+            umbral="auto",
+            min_px=1,
+            out=str(salida),
+            json=None,
+            color_real=color_real,
+        )
+
+    def test_color_real_genera_png_solapados_y_metadatos(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            tmp = Path(carpeta)
+            with patch.object(
+                s2_agua_proto.s2, "leer_par", return_value=self._datos()
+            ):
+                manifiesto = s2_agua_proto.analizar(
+                    self._args(tmp / "s2_agua.png", color_real=True)
+                )
+            for nombre in ("s2_agua_color_antes.png", "s2_agua_color_despues.png",
+                           "s2_agua_color_cambio.png"):
+                self.assertTrue((tmp / nombre).is_file(), nombre)
+            color = manifiesto["color_real"]
+            self.assertTrue(color["habilitado"])
+            self.assertEqual(
+                set(color["archivos"]), {"antes", "despues", "cambio"}
+            )
+            self.assertIn("estire", color)
+            self.assertGreater(color["estire"][1], color["estire"][0])
+
+    def test_sin_color_real_no_cambia_las_salidas(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            tmp = Path(carpeta)
+            with patch.object(
+                s2_agua_proto.s2, "leer_par", return_value=self._datos()
+            ):
+                manifiesto = s2_agua_proto.analizar(
+                    self._args(tmp / "s2_agua.png", color_real=False)
+                )
+            self.assertEqual(list(tmp.glob("s2_agua_color_*.png")), [])
+            self.assertNotIn("color_real", manifiesto)
 
 
 @unittest.skipIf(TestClient is None, "la API necesita las dependencias del venv")

@@ -117,6 +117,20 @@ export function resumenStats(meta: Record<string, unknown>): StatsRow[] {
   agregar("Cicatriz (%)", "cicatriz_pct", pct);
   agregar("Agua (área)", "agua_ha", ha);
   agregar("Agua (%)", "agua_pct", pct);
+  // Agua NISAR: comparación de dos fechas (modo_agua = comparar).
+  agregar("Agua antes", "agua_antes_ha", ha);
+  agregar("Agua antes (%)", "agua_antes_pct", pct);
+  agregar("Agua después", "agua_despues_ha", ha);
+  agregar("Agua después (%)", "agua_despues_pct", pct);
+  agregar("Agua nueva", "agua_nueva_ha", ha);
+  agregar("Agua perdida", "agua_perdida_ha", ha);
+  agregar("Agua estable", "agua_estable_ha", ha);
+  agregar("Delta de agua", "agua_delta_ha", (valor) =>
+    `${Number(valor) > 0 ? "+" : ""}${num(valor)} ha`,
+  );
+  agregar("Delta de agua (%)", "agua_delta_pct", (valor) =>
+    `${Number(valor) > 0 ? "+" : ""}${Number(valor).toFixed(1)} %`,
+  );
   agregar("RVI medio", "rvi_medio", num);
   agregar("RVI p10 / p90", "rvi_p10", (valor) => `${num(valor)} / ${num(_get(meta, "rvi_p90"))}`);
   agregar("Umbral", "umbral_db", db);
@@ -236,6 +250,16 @@ export function resumenStats(meta: Record<string, unknown>): StatsRow[] {
   agregar("Agua nueva", "areas_km2.nueva", km2);
   agregar("Agua perdida", "areas_km2.perdida", km2);
   agregar("Agua estable", "areas_km2.estable", km2);
+  agregar("Color real", "color_real.habilitado", (valor) =>
+    valor ? "sí (máscara solapada)" : "no",
+  );
+  agregar("Color real (motivo)", "color_real.motivo", texto);
+  // Fondo satelital del comparador de agua NISAR (Esri World Imagery/Maxar).
+  agregar("Fondo satelital", "fondo_satelital.habilitado", (valor) =>
+    valor ? "sí" : "no",
+  );
+  agregar("Fondo satelital (fuente)", "fondo_satelital.fuente", texto);
+  agregar("Fondo satelital (motivo)", "fondo_satelital.motivo", texto);
   agregar("Umbral NDWI antes", "parametros.umbral_otus_antes", (valor) =>
     Number(valor).toFixed(3),
   );

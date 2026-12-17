@@ -1180,6 +1180,91 @@ class RenderNisar(unittest.TestCase):
             self.assertEqual(meta_fuego["focos"], 0)
 
 
+    def test_agua_compara_dos_fechas_y_devuelve_el_delta(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            tmp = Path(carpeta)
+            fixture = tmp / "fixture.py"
+            fixture.write_text(FIXTURE, encoding="utf-8")
+            antes = tmp / (
+                "NISAR_L2_PR_GCOV_032_082_D_101_2005_DHDH_A_"
+                "20261005T214920_20261005T214955_P05023_N_F_J_001.h5"
+            )
+            despues = tmp / (
+                "NISAR_L2_PR_GCOV_033_082_D_101_2005_DHDH_A_"
+                "20261017T214920_20261017T214955_P05023_N_F_J_001.h5"
+            )
+            for ruta, modo in ((antes, "base"), (despues, "agua")):
+                creado = subprocess.run(
+                    [str(python_repo()), str(fixture), str(ruta), modo],
+                    capture_output=True,
+                    text=True,
+                    cwd=str(RAIZ),
+                )
+                self.assertEqual(creado.returncode, 0, creado.stderr)
+                bbox = creado.stdout.strip().splitlines()[-1]
+
+            salida = tmp / "comparar.png"
+            corrida = subprocess.run(
+                [
+                    str(python_repo()),
+                    "prototipos/nisar_agua.py",
+                    "--modo",
+                    "comparar",
+                    "--antes",
+                    str(antes),
+                    "--h5",
+                    str(despues),
+                    "--bbox",
+                    bbox,
+                    "--px",
+                    "900",
+                    "--hh-max",
+                    "-20",
+                    "--hv-max",
+                    "-25",
+                    "--out",
+                    str(salida),
+                    "--geojson",
+                    "datos/paraguay_gadm.json",
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(RAIZ),
+            )
+            self.assertEqual(corrida.returncode, 0, corrida.stdout + corrida.stderr)
+            self.assertTrue(salida.is_file())
+            with Image.open(salida) as imagen:
+                self.assertEqual(imagen.mode, "RGB")
+                self.assertLessEqual(max(imagen.size), 900)
+
+            meta = json.loads(salida.with_suffix(".json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["modo"], "comparar")
+            self.assertEqual(meta["producto"], "agua")
+            self.assertTrue(meta["fecha_antes"])
+            self.assertTrue(meta["fecha_despues"])
+            self.assertNotEqual(meta["fecha_antes"], meta["fecha_despues"])
+            # La fecha base no tiene agua y la posterior tiene un parche abierto.
+            self.assertEqual(meta["agua_antes_ha"], 0.0)
+            self.assertGreater(meta["agua_despues_ha"], 0.0)
+            self.assertGreater(meta["agua_nueva_ha"], 0.0)
+            self.assertEqual(meta["agua_perdida_ha"], 0.0)
+            self.assertAlmostEqual(
+                meta["agua_delta_ha"],
+                meta["agua_despues_ha"] - meta["agua_antes_ha"],
+                places=1,
+            )
+            self.assertIsNone(meta["agua_delta_pct"])
+            # Capas sueltas para el comparador de barrido del visor.
+            self.assertIn("antes", meta["paneles"])
+            self.assertIn("despues", meta["paneles"])
+            # Ya no se duplica el mapa "agua nueva": el cambio principal ya
+            # destaca el amarillo y es la única imagen del delta.
+            self.assertNotIn("nueva", meta["paneles"])
+            self.assertFalse((tmp / "comparar_nueva.png").exists())
+            for nombre in meta["paneles"].values():
+                self.assertTrue((tmp / nombre).is_file(), nombre)
+            self.assertNotIn("color_real", meta)
+
     def test_descarga_con_sello_no_baja_si_ya_esta(self):
         with tempfile.TemporaryDirectory() as carpeta:
             tmp = Path(carpeta)

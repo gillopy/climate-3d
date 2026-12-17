@@ -36,6 +36,7 @@ except ImportError:  # pragma: no cover - faltan dependencias del venv de la app
     rutas = None
 
 GRANULO = "NISAR_L2_PR_GCOV_034_082_D_101_2005_DHDH_A_20261029T214921_20261029T214955_P05036_N_F_J_001"
+ANTES = "NISAR_L2_PR_GCOV_033_082_D_101_2005_DHDH_A_20261017T214920_20261017T214955_P05023_N_F_J_001"
 BASE_BROWSE = f"https://nisar.asf.earthdatacloud.nasa.gov/BROWSE/NISAR_L2_GCOV_V1/{GRANULO}/{GRANULO}"
 
 FEATURE = {
@@ -510,6 +511,116 @@ class VisorNisar(unittest.TestCase):
         self.assertEqual(args_vacio[args_vacio.index("--hh-max") + 1], "-20")
         args_cero = cero.pasos[1].args
         self.assertEqual(args_cero[args_cero.index("--hh-max") + 1], "0")
+
+    def _base_agua_comparar(self) -> dict:
+        return {
+            "producto": "agua",
+            "modo_agua": "comparar",
+            "granulo": GRANULO,
+            "url": (
+                "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/"
+                f"NISAR_L2_GCOV_V1/{GRANULO}/{GRANULO}.h5"
+            ),
+            "coleccion": "NISAR_L2_GCOV_V1",
+            "antes_granulo": ANTES,
+            "antes_url": (
+                "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/"
+                f"NISAR_L2_GCOV_V1/{ANTES}/{ANTES}.h5"
+            ),
+            "antes_coleccion": "NISAR_L2_GCOV_V1",
+            "bbox": "-55.6,-24.5,-55.2,-23.9",
+            "px": 1600,
+            "hh_max": -20,
+            "hv_max": -25,
+        }
+
+    def test_receta_agua_comparar_descarga_la_anterior_y_la_pasa_al_script(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            with patch.object(rutas, "raiz_nisar", return_value=Path(carpeta)):
+                plan = planear(
+                    "nisar_render", self._base_agua_comparar(), Path(carpeta)
+                )
+            h5_antes = Path(carpeta) / "NISAR_L2_GCOV_V1" / f"{ANTES}.h5"
+            self.assertEqual(
+                [paso.script for paso in plan.pasos],
+                [
+                    "descargar/nisar.py",
+                    "descargar/nisar.py",
+                    "prototipos/nisar_agua.py",
+                ],
+            )
+            args = plan.pasos[-1].args
+            self.assertEqual(args[args.index("--modo") + 1], "comparar")
+            self.assertEqual(args[args.index("--antes") + 1], str(h5_antes))
+            self.assertEqual(
+                args[args.index("--h5") + 1],
+                str(Path(carpeta) / "NISAR_L2_GCOV_V1" / f"{GRANULO}.h5"),
+            )
+            self.assertTrue(
+                args[args.index("--out") + 1].endswith("nisar_agua_comparar_1600.png")
+            )
+            self.assertIn("--hh-max", args)
+            # El fondo satelital (color real) va prendido por defecto al comparar;
+            # el check del visor lo puede apagar.
+            self.assertIn("--color-real", args)
+            with tempfile.TemporaryDirectory() as otro:
+                with patch.object(rutas, "raiz_nisar", return_value=Path(otro)):
+                    sin = planear(
+                        "nisar_render",
+                        {**self._base_agua_comparar(), "agua_color_real": False},
+                        Path(otro),
+                    )
+            self.assertNotIn("--color-real", sin.pasos[-1].args)
+
+    def test_receta_agua_comparar_usa_la_anterior_que_ya_esta_en_disco(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            coleccion = Path(carpeta) / "NISAR_L2_GCOV_V1"
+            coleccion.mkdir()
+            for granulo in (ANTES, GRANULO):
+                (coleccion / f"{granulo}.h5").write_bytes(b"x" * 10)
+            with patch.object(rutas, "raiz_nisar", return_value=Path(carpeta)):
+                plan = planear(
+                    "nisar_render", self._base_agua_comparar(), Path(carpeta)
+                )
+        self.assertEqual(
+            [paso.script for paso in plan.pasos], ["prototipos/nisar_agua.py"]
+        )
+        self.assertEqual(
+            plan.pasos[0].args[plan.pasos[0].args.index("--modo") + 1], "comparar"
+        )
+
+    def test_receta_agua_comparar_exige_fecha_anterior_distinta_y_ordenada(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            base = self._base_agua_comparar()
+            sin_antes = {**base, "antes_granulo": ""}
+            with self.assertRaises(ValueError):
+                planear("nisar_render", sin_antes, Path(carpeta))
+            misma = {**base, "antes_granulo": GRANULO}
+            with self.assertRaisesRegex(ValueError, "misma"):
+                planear("nisar_render", misma, Path(carpeta))
+            invertida = {**base, "granulo": ANTES, "antes_granulo": GRANULO}
+            with self.assertRaisesRegex(ValueError, "mas vieja"):
+                planear("nisar_render", invertida, Path(carpeta))
+
+    def test_receta_agua_sin_modo_comparar_no_pide_fecha_anterior(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            base = {
+                "producto": "agua",
+                "granulo": GRANULO,
+                "url": (
+                    "https://nisar.asf.earthdatacloud.nasa.gov/NISAR/"
+                    f"NISAR_L2_GCOV_V1/{GRANULO}/{GRANULO}.h5"
+                ),
+                "coleccion": "NISAR_L2_GCOV_V1",
+                "bbox": "-55.6,-24.5,-55.2,-23.9",
+                "px": 1400,
+                "hh_max": -20,
+                "hv_max": -25,
+            }
+            plan = planear("nisar_render", base, Path(carpeta))
+        args = plan.pasos[-1].args
+        self.assertNotIn("--antes", args)
+        self.assertNotIn("--modo", args)
 
     def test_receta_incendio_con_dos_fechas_y_firms(self):
         with tempfile.TemporaryDirectory() as carpeta:

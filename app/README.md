@@ -966,6 +966,26 @@ El job `nisar_render` despacha por `producto`:
 - **Agua / inundación** (`nisar_agua.py`): máscara de agua abierta por HH y HV
   bajos, con mayoría 3×3 y hectáreas. Ojo: el bosque inundado puede brillar en
   HH por doble rebote; el producto apunta a agua abierta.
+  Con **`--modo comparar`** (y `--antes`, más `--antes-extra` para el mosaico de
+  vecinos) usa la escena y una fecha anterior del mismo track/frame con el
+  **mismo umbral** en las dos fechas, y devuelve el delta en hectáreas
+  (`agua_antes_ha`, `agua_despues_ha`, `agua_nueva_ha`, `agua_perdida_ha`,
+  `agua_estable_ha`, `agua_delta_ha`, `agua_delta_pct`), la banda de sensibilidad
+  del delta a ±2 dB en HH (`agua_delta_ha_banda`) y un único PNG de cambio
+  (azul = estable, **amarillo = nueva**, naranja = perdida) con el delta
+  destacado en el título y como sello sobre el mapa, más capas
+  `_antes`/`_despues` para el comparador de barrido del visor. El cambio sólo se
+  cuenta donde las dos fechas tienen dato. Con **`--color-real`** (encendido
+  por defecto en el Modo «Comparar con otra fecha (delta)» del visor, con check
+  «Color real (fondo Maxar)» para apagarlo) las máscaras se superponen a un
+  fondo satelital real de Esri World Imagery (atribución Esri/Maxar) bajado por
+  tiles y reproyectado a la grilla UTM de la escena; los tiles quedan cacheados
+  en `<media>/tiles/esri_imagery` y, si no hay red o faltan tiles, el script
+  avisa y sigue con el fondo oscuro. El JSON suma `fondo_satelital` con zoom,
+  cantidad de tiles y motivo si no se pudo usar. El visor lo expone como Modo
+  «Comparar con otra fecha (delta)» en Agua / inundación, con el selector de
+  fecha anterior del mismo track/frame (y el calendario para resolver una fecha
+  en ASF).
 - **Incendio** (`nisar_incendio.py`): cicatriz por caída de HV y, opcionalmente,
   focos FIRMS del intervalo entre las dos fechas. El radar ve la cicatriz, no el
   fuego activo. Si falta el MAP_KEY de FIRMS, el producto sigue sin focos.
@@ -1020,10 +1040,21 @@ El job `nisar_render` despacha por `producto`:
   agua perdida en km². L2A excluye nubes/sombras con SCL; L1C no trae SCL. La
   receta `nisar_render` despacha `producto=s2_agua` sin gránulo NISAR ni
   Earthdata; salen PNG principal, PNG de paneles, JSON y GeoJSON de
-  antes/después/nueva/perdida. El visor suma el panel **Sentinel-2 · agua
+  antes/después/nueva/perdida.
+  **Color real (`--color-real`):** lee también B04/B03/B02 (`red`/`green`/
+  `blue` de Earth Search) en las mismas pasadas, estira R/G/B con una escala
+  2–98 % común a las dos fechas (`optico.escala_comun` / `estirar_rgb`) y
+  solapa la máscara al 55 % de opacidad (`solapar_mascara`): deja
+  `s2_agua_color_antes.png`, `s2_agua_color_despues.png` (con sufijo
+  `_antes`/`_despues`, así el panel de trabajos habilita el comparador de
+  barrido) y `s2_agua_color_cambio.png` (estable azul, nueva celeste, perdida
+  naranja sobre el color real del después). El JSON suma `color_real` con el
+  estirado y los archivos; L2A descarta nubes con SCL también en el color.
+  El visor suma el panel **Sentinel-2 · agua
   óptica** (independiente de la escena NISAR): colección, huellas de tiles en
-  el mapa con clic para elegir anterior/posterior, fechas, umbral y min px;
-  endpoints `GET /api/sentinel2/timeline` y `GET /api/sentinel2/scene`.
+  el mapa con clic para elegir anterior/posterior, fechas, umbral, min px y el
+  check **Color real (solapar máscara)** (`s2_color_real=true`); endpoints
+  `GET /api/sentinel2/timeline` y `GET /api/sentinel2/scene`.
   **Fechas antiguas:** tanto Sentinel-1 como Sentinel-2 tienen su propia
   ventana de catálogo (desde/hasta, hasta 10 años en el backend) separada de la
   ventana NISAR, y en Sentinel-2 los campos «Elegir día (anterior/posterior)»

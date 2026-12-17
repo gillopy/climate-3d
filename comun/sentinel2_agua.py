@@ -27,6 +27,8 @@ import numpy as np
 STAC = "https://earth-search.aws.element84.com/v1"
 COLECCIONES = {"L2A": "sentinel-2-l2a", "L1C": "sentinel-2-l1c"}
 ASSETS = ("green", "nir")
+#: Bandas del color real (B04 rojo, B03 verde, B02 azul) en los ids de Earth Search.
+COLOR_ASSETS = ("red", "green", "blue")
 #: Tipos de SCL que no sirven (nube, sombra, nodata, saturado, nieve/cirrus).
 SCL_MALOS = (0, 1, 3, 8, 9, 10, 11)
 
@@ -271,6 +273,28 @@ def _factor(item, asset: str) -> tuple[float, float]:
     return scale, offset
 
 
+def capas_color(
+    datos: dict[str, np.ndarray], item, valida: np.ndarray
+) -> dict[str, np.ndarray] | None:
+    """Canales R/G/B en reflectancia (NaN fuera de ``valida``), o ``None``.
+
+    Espera los DN crudos de ``red``/``green``/``blue`` y aplica la escala y el
+    offset de cada asset (``_factor``): L2A de Earth Search ya trae el offset BOA
+    aplicado y L1C conserva el -0.1 de su metadata.
+    """
+    if any(
+        asset not in datos or asset not in item.assets for asset in COLOR_ASSETS
+    ):
+        return None
+    valida = np.asarray(valida, dtype=bool)
+    salida: dict[str, np.ndarray] = {}
+    for canal, asset in (("R", "red"), ("G", "green"), ("B", "blue")):
+        escala, offset = _factor(item, asset)
+        reflectancia = np.asarray(datos[asset], dtype="float32") * escala + offset
+        salida[canal] = np.where(valida, reflectancia, np.nan).astype("float32")
+    return salida
+
+
 def _dentro(src, bbox):
     """Ventana de ``bbox`` recortada a los límites del raster, o ``None``."""
     from rasterio.errors import WindowError
@@ -290,8 +314,14 @@ def _dentro(src, bbox):
     return dentro.round_offsets().round_lengths()
 
 
-def _leer_ndwi(item, bounds, nivel: str, px: int) -> dict | None:
-    """NDWI de un tile sobre la caja, en la grilla nativa del tile."""
+def _leer_ndwi(
+    item, bounds, nivel: str, px: int, color: bool = False
+) -> dict | None:
+    """NDWI de un tile sobre la caja, en la grilla nativa del tile.
+
+    Con ``color=True`` lee además rojo y azul para armar el color real; si al
+    tile le faltan esas bandas el NDWI sale igual y ``color`` queda en ``None``.
+    """
     import rasterio
     from affine import Affine
     from rasterio.enums import Resampling
@@ -301,11 +331,15 @@ def _leer_ndwi(item, bounds, nivel: str, px: int) -> dict | None:
     except ImportError:  # scripts con `comun` en sys.path
         import optico  # type: ignore[no-redef]
 
+    leer_color = bool(color) and all(
+        asset in item.assets for asset in ("red", "blue")
+    )
+    bandas = list(ASSETS) + (["red", "blue"] if leer_color else [])
     datos: dict[str, np.ndarray] = {}
     transform = crs = None
     alto = ancho = 0
     with rasterio.Env(**_ENTORNO):
-        for asset in ASSETS:
+        for asset in bandas:
             if asset not in item.assets:
                 return None
             with rasterio.open(_href(item, asset)) as src:
@@ -368,11 +402,19 @@ def _leer_ndwi(item, bounds, nivel: str, px: int) -> dict | None:
     ndwi = np.full(verde.shape, np.nan, dtype="float32")
     con_dato = valida & np.isfinite(denominador) & (denominador != 0)
     ndwi[con_dato] = (verde[con_dato] - nir[con_dato]) / denominador[con_dato]
+    capas_rgb = None
+    if leer_color:
+        capas_rgb = capas_color(
+            {"red": datos["red"], "green": datos["green"], "blue": datos["blue"]},
+            item,
+            valida,
+        )
     return {
         "ndwi": ndwi,
         "transform": transform,
         "crs": crs,
         "validos": int(np.isfinite(ndwi).sum()),
+        "color": capas_rgb,
     }
 
 
@@ -439,8 +481,14 @@ def leer_par(
     bounds: tuple[float, float, float, float],
     nivel: str = "L2A",
     px: int = 1600,
+    color: bool = False,
 ) -> dict:
-    """NDWI de las dos fechas en una grilla común que cubre toda la caja."""
+    """NDWI de las dos fechas en una grilla común que cubre toda la caja.
+
+    Con ``color=True`` devuelve además ``color_antes``/``color_despues`` en
+    reflectancia R/G/B (NaN donde no hay dato), ya promediados entre tiles y
+    alineados a la misma grilla que las máscaras.
+    """
     import rasterio
     from affine import Affine
     from rasterio.warp import transform_bounds
@@ -482,10 +530,15 @@ def leer_par(
     def leer_lado(items, etiqueta):
         suma = np.zeros((alto, ancho), dtype="float64")
         cuenta = np.zeros((alto, ancho), dtype="int32")
+        suma_color = {
+            canal: np.zeros((alto, ancho), dtype="float64")
+            for canal in ("R", "G", "B")
+        }
+        cuenta_color = np.zeros((alto, ancho), dtype="int32")
         usados: list[str] = []
         for tile in items:
             try:
-                leido = _leer_ndwi(tile, bounds, nivel, px)
+                leido = _leer_ndwi(tile, bounds, nivel, px, color=color)
             except Exception as exc:  # noqa: BLE001 - un tile roto no corta el par
                 print(f"aviso: tile {tile.id} fallo ({type(exc).__name__}: {exc}); se omite")
                 continue
@@ -498,6 +551,22 @@ def leer_par(
             valido = np.isfinite(capa)
             suma[valido] += capa[valido]
             cuenta[valido] += 1
+            if color and leido.get("color"):
+                repro = {
+                    canal: _reproyectar(
+                        leido["color"][canal], leido["transform"], leido["crs"],
+                        (alto, ancho), transform, crs,
+                    )
+                    for canal in ("R", "G", "B")
+                }
+                valido_color = (
+                    np.isfinite(repro["R"])
+                    & np.isfinite(repro["G"])
+                    & np.isfinite(repro["B"])
+                )
+                for canal in ("R", "G", "B"):
+                    suma_color[canal][valido_color] += repro[canal][valido_color]
+                cuenta_color[valido_color] += 1
             usados.append(tile.id)
         salida = np.full((alto, ancho), np.nan, dtype="float32")
         con_dato = cuenta > 0
@@ -506,10 +575,23 @@ def leer_par(
             raise RuntimeError(
                 f"La caja no tiene pixeles validos Sentinel-2 en la fecha {etiqueta}."
             )
-        return salida, usados
+        salida_color = None
+        if color:
+            con_color = cuenta_color > 0
+            if con_color.any():
+                divisor = np.maximum(cuenta_color, 1)
+                salida_color = {
+                    canal: np.where(
+                        con_color,
+                        (suma_color[canal] / divisor).astype("float32"),
+                        np.nan,
+                    ).astype("float32")
+                    for canal in ("R", "G", "B")
+                }
+        return salida, usados, salida_color
 
-    ndwi_antes, usados_antes = leer_lado(tiles_antes, "anterior")
-    ndwi_despues, usados_despues = leer_lado(tiles_despues, "posterior")
+    ndwi_antes, usados_antes, color_antes = leer_lado(tiles_antes, "anterior")
+    ndwi_despues, usados_despues, color_despues = leer_lado(tiles_despues, "posterior")
 
     def resumen(item, usados):
         return {
@@ -524,6 +606,8 @@ def leer_par(
     return {
         "antes": ndwi_antes,
         "despues": ndwi_despues,
+        "color_antes": color_antes,
+        "color_despues": color_despues,
         "transform": transform,
         "crs": str(crs),
         "shape": (alto, ancho),
@@ -567,6 +651,26 @@ def mascara_agua(
     mascara = np.isfinite(valores) & (valores > corte)
     filtrada = fc.filtrar_componentes(mascara, int(min_px))
     return filtrada, corte
+
+
+def solapar_mascara(
+    rgb: np.ndarray, mascara: np.ndarray, color, alfa: float = 0.55
+) -> np.ndarray:
+    """Solapa una máscara binaria sobre un RGB manteniendo visible la imagen.
+
+    Devuelve una copia uint8: fuera de la máscara el color real queda igual y
+    adentro mezcla ``color`` con la imagen según ``alfa`` (opacidad 0..1).
+    """
+    base = np.asarray(rgb, dtype=np.float32)
+    m = np.asarray(mascara, dtype=bool)
+    if base.ndim != 3 or base.shape[:2] != m.shape:
+        raise ValueError("La máscara no tiene la forma de la imagen RGB.")
+    opacidad = float(max(0.0, min(1.0, float(alfa))))
+    salida = base.copy()
+    if m.any() and opacidad > 0:
+        tinte = np.asarray(color, dtype=np.float32).reshape(3)
+        salida[m] = salida[m] * (1.0 - opacidad) + tinte * opacidad
+    return np.clip(salida, 0, 255).astype(np.uint8)
 
 
 def comparar(

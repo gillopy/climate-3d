@@ -276,6 +276,12 @@ export function NisarView() {
   const [modoGeo, setModoGeo] = useState("db");
   const [hhMax, setHhMax] = useState("-20");
   const [hvMax, setHvMax] = useState("-25");
+  // Agua: máscara de una fecha o comparación contra una fecha anterior.
+  const [modoAgua, setModoAgua] = useState<"escena" | "comparar">("escena");
+  // Fondo satelital real (Esri World Imagery/Maxar) debajo de las máscaras del
+  // comparador de agua. Encendido por defecto; si no hay red, el render sigue
+  // con el fondo oscuro.
+  const [aguaColorReal, setAguaColorReal] = useState(true);
   // Inundación: fuente del par, subida del agua, edificios y DEM.
   const [fuenteInundacion, setFuenteInundacion] = useState<"nisar" | "sentinel1">(
     "nisar",
@@ -304,6 +310,8 @@ export function NisarView() {
   const [s2UmbralModo, setS2UmbralModo] = useState<"auto" | "manual">("auto");
   const [s2UmbralValor, setS2UmbralValor] = useState("0");
   const [s2MinPx, setS2MinPx] = useState("100");
+  // Color real opcional: solapa la máscara sobre B04/B03/B02 de las mismas fechas.
+  const [s2ColorReal, setS2ColorReal] = useState(false);
   const [firms, setFirms] = useState(true);
   const [dias, setDias] = useState("15");
   const [nubes, setNubes] = useState("40");
@@ -1234,10 +1242,12 @@ export function NisarView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seleccion, antesId, antesExterno, timeline.length, locales.length, resultado]);
 
+  const comparaAgua = producto === "agua" && modoAgua === "comparar";
   const necesitaFechas =
     producto === "cambio" ||
     producto === "incendio" ||
     producto === "serie" ||
+    comparaAgua ||
     (producto === "inundacion" && fuenteInundacion === "nisar");
   const track = seleccion?.path ?? null;
   const frame = seleccion?.frame ?? null;
@@ -1492,6 +1502,19 @@ export function NisarView() {
       else if (hh !== "" && Number.isFinite(Number(hh))) params.hh_max = Number(hh);
       const hv = hvMax.trim();
       if (hv !== "" && Number.isFinite(Number(hv))) params.hv_max = Number(hv);
+      if (modoAgua === "comparar") {
+        if (!antes) {
+          setError(
+            "Elegí una fecha anterior del mismo track/frame para comparar el agua.",
+          );
+          return;
+        }
+        params.modo_agua = "comparar";
+        params.antes_granulo = antes.id;
+        params.antes_coleccion = antes.collection;
+        if (antes.download) params.antes_url = antes.download;
+        params.agua_color_real = aguaColorReal;
+      }
     } else if (producto === "inundacion") {
       const subidaNum = Number(subida.replace(",", "."));
       params.umbral = Number(umbral);
@@ -1643,6 +1666,7 @@ export function NisarView() {
       s2_umbral: umbral,
       s2_min_px: minPx,
     };
+    if (s2ColorReal) params.s2_color_real = true;
     setError(null);
     try {
       const job = await createJob("nisar_render", params);
@@ -2335,7 +2359,7 @@ export function NisarView() {
                           : producto === "geotiff"
                             ? "Exporta la caja como GeoTIFF en el EPSG de la escena."
                             : producto === "agua"
-                              ? "Máscara de agua abierta: HH y HV bajos. Reporta hectáreas y porcentaje."
+                              ? "Máscara de agua abierta: HH y HV bajos. Reporta hectáreas y porcentaje. En Modo «Comparar con otra fecha» elige una fecha anterior del mismo track/frame y devuelve el cambio (amarillo = agua nueva, azul = estable, naranja = perdida) con el delta destacado, capas antes/después y, por defecto, fondo satelital real (Maxar)."
                               : producto === "inundacion"
                                 ? "Modelo de dos fechas: agua observada por radar, terreno bajo con DEM y edificios afectados (Open Buildings V3). Elegí la fuente del par y la subida del agua."
                                 : producto === "incendio"
@@ -2495,6 +2519,24 @@ export function NisarView() {
 
                         {producto === "agua" ? (
                           <>
+                            <label className="nisar__ancho">
+                              Modo
+                              <select
+                                value={modoAgua}
+                                onChange={(evento) =>
+                                  setModoAgua(
+                                    evento.target.value as "escena" | "comparar",
+                                  )
+                                }
+                              >
+                                <option value="escena">
+                                  Solo esta fecha (máscara de agua)
+                                </option>
+                                <option value="comparar">
+                                  Comparar con otra fecha (delta)
+                                </option>
+                              </select>
+                            </label>
                             <label>
                               HH máx. (dB o «auto»)
                               <input
@@ -2514,6 +2556,28 @@ export function NisarView() {
                                 onChange={(evento) => setHvMax(evento.target.value)}
                               />
                             </label>
+                            {modoAgua === "comparar" ? (
+                              <label className="nisar__ancho nisar__check-item">
+                                <input
+                                  type="checkbox"
+                                  checked={aguaColorReal}
+                                  onChange={(evento) =>
+                                    setAguaColorReal(evento.target.checked)
+                                  }
+                                />
+                                <span className="nisar__check-txt">
+                                  <span className="nisar__check-lbl">
+                                    Color real (fondo Maxar)
+                                  </span>
+                                  <span
+                                    className="nisar__check-help"
+                                    title="Fondo satelital por defecto del visor (Esri World Imagery / Maxar) debajo de las máscaras; se cachea en disco. Si no hay red, queda el fondo oscuro."
+                                  >
+                                    Fondo satelital por defecto debajo de la máscara.
+                                  </span>
+                                </span>
+                              </label>
+                            ) : null}
                           </>
                         ) : null}
 
@@ -2724,11 +2788,14 @@ export function NisarView() {
                   {/* Referencia temporal & Corroboración óptica */}
                   {producto === "cambio" ||
                   producto === "incendio" ||
+                  comparaAgua ||
                   (producto === "inundacion" && fuenteInundacion === "nisar") ? (
                     <div className="nisar__stage">
                       <div className="nisar__stage-head">
                         <span className="nisar__stage-title">
-                          Par temporal & verificación
+                          {producto === "agua"
+                            ? "Otra fecha para comparar el agua"
+                            : "Par temporal & verificación"}
                         </span>
                       </div>
                       <div className="nisar__render-ctrl">
@@ -3123,6 +3190,7 @@ export function NisarView() {
 
                   {(producto === "cambio" ||
                     producto === "incendio" ||
+                    comparaAgua ||
                     (producto === "inundacion" &&
                       fuenteInundacion === "nisar")) &&
                   candidatos.length === 0 ? (
@@ -3172,6 +3240,7 @@ export function NisarView() {
                             fuenteInundacion === "sentinel1"
                           )) ||
                         ((producto === "cambio" || producto === "incendio") && !antes) ||
+                        (comparaAgua && !antes) ||
                         (producto === "inundacion" &&
                           ((fuenteInundacion === "nisar" && !antes) ||
                             (fuenteInundacion === "sentinel1" &&
@@ -3192,7 +3261,9 @@ export function NisarView() {
                             : producto === "geotiff"
                               ? "Exportar GeoTIFF"
                               : producto === "agua"
-                                ? "Detectar agua"
+                                ? modoAgua === "comparar"
+                                  ? "Comparar agua"
+                                  : "Detectar agua"
                                 : producto === "inundacion"
                                   ? "Detectar inundación"
                                   : producto === "incendio"
@@ -3527,6 +3598,25 @@ export function NisarView() {
                   value={s2MinPx}
                   onChange={(evento) => setS2MinPx(evento.target.value)}
                 />
+              </label>
+              <label className="nisar__ancho nisar__check-item">
+                <input
+                  type="checkbox"
+                  checked={s2ColorReal}
+                  onChange={(evento) => setS2ColorReal(evento.target.checked)}
+                />
+                <span className="nisar__check-txt">
+                  <span className="nisar__check-lbl">
+                    Color real (solapar máscara)
+                  </span>
+                  <span
+                    className="nisar__check-help"
+                    title="Lee B02/B03/B04 de las mismas pasadas Sentinel-2 y solapa la máscara sobre la imagen color real; suma PNG de antes, después y cambio, y el comparador de barrido"
+                  >
+                    Lee B02/B03/B04 y solapa la máscara sobre la imagen color real;
+                    suma PNG de antes, después y cambio.
+                  </span>
+                </span>
               </label>
             </div>
           </div>

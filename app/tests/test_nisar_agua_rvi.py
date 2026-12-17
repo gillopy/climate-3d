@@ -66,6 +66,131 @@ class UmbralAuto(unittest.TestCase):
         self.assertEqual(agua.umbral_auto(altos), self.HI)
 
 
+@unittest.skipIf(agua is None, "el producto agua necesita el venv del pipeline")
+class CompararMascaras(unittest.TestCase):
+    """Delta entre dos máscaras de agua del mismo track/frame (en ha)."""
+
+    def test_delta_entre_dos_mascaras_de_agua(self):
+        # Grilla de 2x2 de 100 m: cada píxel son 1 ha.
+        antes = np.array([[True, True], [False, False]])
+        despues = np.array([[True, False], [True, False]])
+        valido = np.ones((2, 2), dtype=bool)
+
+        mascaras, stats = agua.comparar_mascaras(
+            antes, despues, valido, valido, 100.0, 100.0
+        )
+
+        self.assertEqual(stats["conteos_px"]["nueva"], 1)
+        self.assertEqual(stats["conteos_px"]["perdida"], 1)
+        self.assertEqual(stats["conteos_px"]["estable"], 1)
+        self.assertTrue(mascaras["nueva"][1, 0])
+        self.assertTrue(mascaras["perdida"][0, 1])
+        self.assertTrue(mascaras["estable"][0, 0])
+        self.assertEqual(stats["areas_ha"]["agua_antes_ha"], 2.0)
+        self.assertEqual(stats["areas_ha"]["agua_despues_ha"], 2.0)
+        self.assertEqual(stats["areas_ha"]["agua_nueva_ha"], 1.0)
+        self.assertEqual(stats["areas_ha"]["agua_perdida_ha"], 1.0)
+        self.assertEqual(stats["areas_ha"]["agua_estable_ha"], 1.0)
+        self.assertEqual(stats["areas_ha"]["agua_delta_ha"], 0.0)
+
+    def test_el_cambio_solo_se_cuenta_donde_las_dos_fechas_tienen_dato(self):
+        # (0,0) agua estable; (0,1) agua que el después no tiene dato de ver;
+        # (1,0) agua que el antes no tiene dato de ver; (1,1) seco en ambas.
+        antes = np.array([[True, True], [False, False]])
+        despues = np.array([[True, False], [True, False]])
+        valido_antes = np.array([[True, True], [False, True]])
+        valido_despues = np.array([[True, False], [True, True]])
+
+        mascaras, stats = agua.comparar_mascaras(
+            antes, despues, valido_antes, valido_despues, 100.0, 100.0
+        )
+
+        self.assertFalse(mascaras["nueva"][1, 0])
+        self.assertFalse(mascaras["perdida"][0, 1])
+        self.assertEqual(stats["conteos_px"]["nueva"], 0)
+        self.assertEqual(stats["conteos_px"]["perdida"], 0)
+        self.assertEqual(stats["conteos_px"]["estable"], 1)
+        self.assertEqual(stats["conteos_px"]["validos_ambos"], 2)
+        # Cada máscara se mide sobre sus propios píxeles válidos.
+        self.assertEqual(stats["areas_ha"]["agua_antes_ha"], 2.0)
+        self.assertEqual(stats["areas_ha"]["agua_despues_ha"], 2.0)
+        self.assertEqual(stats["areas_ha"]["agua_delta_ha"], 0.0)
+        self.assertEqual(stats["porcentajes"]["agua_antes_pct"], 66.67)
+        self.assertEqual(stats["porcentajes"]["agua_despues_pct"], 66.67)
+
+    def test_el_mapa_de_cambio_destaca_el_agua_nueva(self):
+        mascaras = {
+            "antes": np.zeros((1, 3), dtype=bool),
+            "despues": np.zeros((1, 3), dtype=bool),
+            "nueva": np.array([[True, False, False]]),
+            "perdida": np.array([[False, False, True]]),
+            "estable": np.array([[False, True, False]]),
+            "validos_ambos": np.ones((1, 3), dtype=bool),
+        }
+
+        rgb = agua._pintar_cambio(mascaras)
+
+        np.testing.assert_array_equal(rgb[0, 0], agua.AMARILLO_NUEVA)
+        np.testing.assert_array_equal(rgb[0, 1], agua.AZUL_ESTABLE)
+        np.testing.assert_array_equal(rgb[0, 2], agua.NARANJA_PERDIDA)
+
+    def test_el_mapa_de_cambio_se_solapa_sobre_el_fondo_satelital(self):
+        mascaras = {
+            "antes": np.zeros((2, 2), dtype=bool),
+            "despues": np.zeros((2, 2), dtype=bool),
+            "nueva": np.array([[True, False], [False, False]]),
+            "perdida": np.array([[False, True], [False, False]]),
+            "estable": np.array([[False, False], [True, False]]),
+            "validos_ambos": np.ones((2, 2), dtype=bool),
+        }
+        fondo = np.full((2, 2, 3), 100, dtype=np.uint8)
+
+        rgb = agua._pintar_cambio(mascaras, fondo)
+
+        # Fuera de las máscaras se ve el color real del fondo.
+        np.testing.assert_array_equal(rgb[1, 1], fondo[1, 1])
+        # Dentro, el color de la categoría queda mezclado con el fondo a
+        # nuestro alfa (ni fondo puro ni color puro).
+        for (fila, col), color in (
+            ((0, 0), agua.AMARILLO_NUEVA),
+            ((0, 1), agua.NARANJA_PERDIDA),
+            ((1, 0), agua.AZUL_ESTABLE),
+        ):
+            self.assertFalse(np.array_equal(rgb[fila, col], fondo[fila, col]))
+            self.assertFalse(np.array_equal(rgb[fila, col], color))
+            # Cada canal queda entre el fondo y el color puro.
+            for canal in range(3):
+                valor = int(rgb[fila, col, canal])
+                bajo = min(int(fondo[fila, col, canal]), int(color[canal]))
+                alto = max(int(fondo[fila, col, canal]), int(color[canal]))
+                self.assertTrue(bajo <= valor <= alto)
+
+        # Las capas de antes/después también usan el fondo satelital.
+        agua_mask = np.array([[True, False], [False, False]])
+        valido = np.ones((2, 2), dtype=bool)
+        capa = agua._pintar_mascara(agua_mask, valido, fondo)
+        np.testing.assert_array_equal(capa[1, 1], fondo[1, 1])
+        self.assertFalse(np.array_equal(capa[0, 0], fondo[0, 0]))
+        self.assertFalse(np.array_equal(capa[0, 0], agua.AZUL_ESTABLE))
+
+    def test_el_delta_neto_lleva_signo_y_el_relativo_evita_dividir_por_cero(self):
+        antes = np.array([[False, False]])
+        despues = np.array([[True, True]])
+        valido = np.ones((1, 2), dtype=bool)
+
+        _, stats = agua.comparar_mascaras(antes, despues, valido, valido, 100.0, 100.0)
+
+        self.assertEqual(stats["areas_ha"]["agua_nueva_ha"], 2.0)
+        self.assertEqual(stats["areas_ha"]["agua_delta_ha"], 2.0)
+        self.assertEqual(stats["porcentajes"]["agua_despues_pct"], 100.0)
+        self.assertEqual(stats["porcentajes"]["agua_antes_pct"], 0.0)
+        self.assertIsNone(stats["porcentajes"]["agua_delta_pct"])
+
+        _, baja = agua.comparar_mascaras(despues, antes, valido, valido, 100.0, 100.0)
+        self.assertEqual(baja["areas_ha"]["agua_delta_ha"], -2.0)
+        self.assertEqual(baja["porcentajes"]["agua_delta_pct"], -100.0)
+
+
 @unittest.skipIf(rvi is None, "el producto rvi necesita el venv del pipeline")
 class RecorteRvi(unittest.TestCase):
     def test_un_valor_mayor_a_uno_se_recorta(self):

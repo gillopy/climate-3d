@@ -2961,9 +2961,10 @@ def _plan_sentinel2_agua(params: dict[str, Any], work: Path) -> Plan:
             "--px", str(px),
             "--umbral", umbral,
             "--min-px", str(min_px),
+            *(["--color-real"] if _bool(params, "s2_color_real") else []),
             "--out", str(work / "s2_agua.png"),
         ],
-        expected=12,
+        expected=15,
     )
     return Plan(pasos=[render])
 
@@ -3083,22 +3084,84 @@ def _nisar_render(params: dict[str, Any], work: Path) -> Plan:
             hv_max = max(-40.0, min(float(params.get("hv_max", -25.0)), 0.0))
         except (TypeError, ValueError):
             hv_max = -25.0
-        render = Step(
-            kind="render",
-            label=f"detectando agua a {px} px",
-            script="prototipos/nisar_agua.py",
-            args=[
-                "--h5", str(h5),
-                *flags_principales,
-                "--bbox", bbox_final,
-                "--px", str(px),
-                "--hh-max", hh_max,
-                "--hv-max", f"{hv_max:g}",
-                "--out", str(work / f"nisar_agua_{px}.png"),
-                "--geojson", geojson,
-            ],
-            expected=5,
-        )
+        modo_agua = str(params.get("modo_agua") or "escena").strip().lower()
+        comparable = modo_agua == "comparar"
+        if comparable:
+            antes_granulo = _nisar_nombre(
+                str(params.get("antes_granulo") or "").strip(), "antes_granulo"
+            )
+            if antes_granulo == granulo:
+                raise ValueError("La fecha anterior no puede ser la misma escena.")
+            _exigir_orden(antes_granulo, granulo)
+            antes_url = str(params.get("antes_url") or "").strip()
+            antes_coleccion = _nisar_coleccion(
+                antes_url, str(params.get("antes_coleccion") or "")
+            )
+            h5_antes = raiz_h5 / antes_coleccion / f"{antes_granulo}.h5"
+            if _nisar_en_disco(raiz_h5, antes_coleccion, antes_granulo):
+                pass
+            elif antes_url.startswith("https://"):
+                pasos.append(
+                    _nisar_descarga(
+                        antes_granulo, antes_url, antes_coleccion, raiz_h5, "anterior"
+                    )
+                )
+            else:
+                raise ValueError(
+                    f"La escena anterior {antes_granulo} no esta en disco y no trae una "
+                    "URL https de descarga."
+                )
+            extras_antes = (
+                _nisar_unir_vecinos(
+                    antes_granulo, antes_url, antes_coleccion, bbox_final,
+                    raiz_h5, pasos, "--antes-extra", "union",
+                )
+                if unir_vecinos
+                else []
+            )
+            render = Step(
+                kind="render",
+                label=f"comparando agua a {px} px",
+                script="prototipos/nisar_agua.py",
+                args=[
+                    "--modo", "comparar",
+                    "--antes", str(h5_antes),
+                    *extras_antes,
+                    "--h5", str(h5),
+                    *flags_principales,
+                    "--bbox", bbox_final,
+                    "--px", str(px),
+                    "--hh-max", hh_max,
+                    "--hv-max", f"{hv_max:g}",
+                    # Fondo satelital real (Esri World Imagery/Maxar) debajo de
+                    # las máscaras: encendido por defecto al comparar; el check
+                    # del visor lo apaga. Si no hay red, el script avisa y sigue
+                    # con el fondo oscuro.
+                    *(["--color-real"]
+                      if _bool(params, "agua_color_real", True)
+                      else []),
+                    "--out", str(work / f"nisar_agua_comparar_{px}.png"),
+                    "--geojson", geojson,
+                ],
+                expected=8,
+            )
+        else:
+            render = Step(
+                kind="render",
+                label=f"detectando agua a {px} px",
+                script="prototipos/nisar_agua.py",
+                args=[
+                    "--h5", str(h5),
+                    *flags_principales,
+                    "--bbox", bbox_final,
+                    "--px", str(px),
+                    "--hh-max", hh_max,
+                    "--hv-max", f"{hv_max:g}",
+                    "--out", str(work / f"nisar_agua_{px}.png"),
+                    "--geojson", geojson,
+                ],
+                expected=5,
+            )
     elif producto == "sme2":
         algoritmo = str(params.get("algoritmo") or "RECOMENDADO").strip().upper()
         if algoritmo not in ("RECOMENDADO", "DSG", "PMI", "TSR", "COMPARAR"):
